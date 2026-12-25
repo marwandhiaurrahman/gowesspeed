@@ -235,11 +235,16 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                     selectedIndex: _selectedIndex,
                     onDestinationSelected: _openTab,
                     labelType: NavigationRailLabelType.all,
-                    leading: const Padding(
-                      padding: EdgeInsets.only(top: 12, bottom: 20),
-                      child: Icon(
-                        Icons.pedal_bike_rounded,
-                        size: 32,
+                    leading: Padding(
+                      padding: const EdgeInsets.only(top: 12, bottom: 20),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: Image.asset(
+                          'assets/images/app_logo.png',
+                          width: 36,
+                          height: 36,
+                          fit: BoxFit.cover,
+                        ),
                       ),
                     ),
                     destinations: const [
