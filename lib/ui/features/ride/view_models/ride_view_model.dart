@@ -6,6 +6,7 @@ import 'package:latlong2/latlong.dart';
 
 import '../../../../data/repositories/ride_session_repository.dart';
 import '../../../../data/services/ble_csc_service.dart';
+import '../../../../data/services/ble_heart_rate_service.dart';
 import '../../../../data/services/csc_parser.dart';
 import '../../../../data/services/gps_tracking_service.dart';
 import '../../../../data/services/permission_service.dart';
@@ -24,10 +25,12 @@ class RideViewModel extends ChangeNotifier {
     this._permissionService = const PermissionService(),
     RideForegroundService? foregroundService,
     BleCscService? bleCscService,
+    BleHeartRateService? bleHeartRateService,
     GpsTrackingService? gpsTrackingService,
     RideSessionRepository? sessionRepository,
   }) : _foregroundService = foregroundService ?? RideForegroundService(),
        _bleCscService = bleCscService ?? BleCscService(),
+       _bleHeartRateService = bleHeartRateService ?? BleHeartRateService(),
        _gpsTrackingService = gpsTrackingService ?? GpsTrackingService(),
        _sessionRepository = sessionRepository ?? RideSessionRepository() {
     if (isHardwareMode) {
@@ -43,6 +46,7 @@ class RideViewModel extends ChangeNotifier {
   final PermissionService _permissionService;
   final RideForegroundService _foregroundService;
   final BleCscService _bleCscService;
+  final BleHeartRateService _bleHeartRateService;
   final GpsTrackingService _gpsTrackingService;
   final RideSessionRepository _sessionRepository;
 
@@ -52,11 +56,17 @@ class RideViewModel extends ChangeNotifier {
   StreamSubscription<List<SensorDevice>>? _bleScanSub;
   StreamSubscription<CscMetrics>? _bleMetricsSub;
   StreamSubscription<String?>? _bleConnectedSub;
+  StreamSubscription<List<SensorDevice>>? _watchScanSub;
+  StreamSubscription<SmartwatchState>? _watchStateSub;
   StreamSubscription<GpsTrackPoint>? _gpsTrackSub;
 
   double _latestBleSpeedKmh = 0;
   int _latestBleCadenceRpm = 0;
   bool _hasBleWheelData = false;
+  int _latestHeartRateBpm = 0;
+  int _heartRateSum = 0;
+  int _heartRateSamples = 0;
+  int _maxHeartRateBpm = 0;
   double _latestGpsSpeedKmh = 0;
   double _elevationGainAccumulatorM = 0;
 
@@ -98,6 +108,18 @@ class RideViewModel extends ChangeNotifier {
 
   bool _isScanning = false;
   bool get isScanning => _isScanning;
+
+  bool _isScanningWatches = false;
+  bool get isScanningWatches => _isScanningWatches;
+
+  bool _showAllBleDevices = false;
+  bool get showAllBleDevices => _showAllBleDevices;
+
+  List<SensorDevice> _watchDevices = const [];
+  List<SensorDevice> get watchDevices => _watchDevices;
+
+  SmartwatchState _smartwatchState = const SmartwatchState();
+  SmartwatchState get smartwatchState => _smartwatchState;
 
   AppPermissionStatus _permissionStatus =
       const AppPermissionStatus.unsupported();
@@ -244,6 +266,45 @@ class RideViewModel extends ChangeNotifier {
       }
     });
 
+    _watchScanSub = _bleHeartRateService.discoveredWatches.listen((devices) {
+      _watchDevices = devices;
+      notifyListeners();
+    });
+
+    _watchStateSub = _bleHeartRateService.stateStream.listen((watchState) {
+      _smartwatchState = watchState;
+      _latestHeartRateBpm = watchState.heartRateBpm;
+      _watchDevices = _watchDevices
+          .map(
+            (d) => d.copyWith(
+              isConnected: d.id == watchState.connectedDeviceId,
+            ),
+          )
+          .toList();
+
+      if (_telemetry.status == RideStatus.idle) {
+        if (_telemetry.heartRateBpm != _latestHeartRateBpm) {
+          _telemetry = _copyTelemetry(heartRateBpm: _latestHeartRateBpm);
+        }
+      } else if (_telemetry.status == RideStatus.recording) {
+        if (_latestHeartRateBpm > 0) {
+          _heartRateSum += _latestHeartRateBpm;
+          _heartRateSamples++;
+          if (_latestHeartRateBpm > _maxHeartRateBpm) {
+            _maxHeartRateBpm = _latestHeartRateBpm;
+          }
+        }
+        _telemetry = _copyTelemetry(
+          heartRateBpm: _latestHeartRateBpm,
+          avgHeartRateBpm: _heartRateSamples > 0
+              ? (_heartRateSum / _heartRateSamples).round()
+              : 0,
+          maxHeartRateBpm: _maxHeartRateBpm,
+        );
+      }
+      notifyListeners();
+    });
+
     _gpsTrackSub = _gpsTrackingService.trackStream.listen((point) {
       _latestGpsSpeedKmh = point.speedKmh;
       final nextHeading = point.headingDeg ?? _telemetry.headingDeg;
@@ -330,6 +391,9 @@ class RideViewModel extends ChangeNotifier {
       _speedSum = 0;
       _cadenceSum = 0;
       _sampleCount = 0;
+      _heartRateSum = 0;
+      _heartRateSamples = 0;
+      _maxHeartRateBpm = 0;
       _routeSegmentIndex = 0;
       _routeSegmentT = 0.0;
       _elevationGainAccumulatorM = 0;
@@ -362,6 +426,7 @@ class RideViewModel extends ChangeNotifier {
     _timer?.cancel();
     if (isHardwareMode) {
       unawaited(_gpsTrackingService.startTracking());
+      _bleHeartRateService.startAutoSync();
       _timer = Timer.periodic(
         const Duration(seconds: 1),
         (_) => _tickHardware(),
@@ -385,6 +450,7 @@ class RideViewModel extends ChangeNotifier {
     _timer?.cancel();
     if (isHardwareMode) {
       unawaited(_gpsTrackingService.stopTracking());
+      _bleHeartRateService.stopAutoSync();
     }
     _telemetry = _copyTelemetry(
       status: RideStatus.paused,
@@ -426,6 +492,7 @@ class RideViewModel extends ChangeNotifier {
     _timer?.cancel();
     if (isHardwareMode) {
       unawaited(_gpsTrackingService.stopTracking());
+      _bleHeartRateService.stopAutoSync();
     }
     unawaited(_foregroundService.stopTracking());
     if (_telemetry.elapsed.inSeconds > 0 && _telemetry.distanceKm > 0) {
@@ -449,11 +516,15 @@ class RideViewModel extends ChangeNotifier {
     _speedSum = 0;
     _cadenceSum = 0;
     _sampleCount = 0;
+    _heartRateSum = 0;
+    _heartRateSamples = 0;
+    _maxHeartRateBpm = 0;
     _routeSegmentIndex = 0;
     _routeSegmentT = 0.0;
     _telemetry = isHardwareMode
         ? RideTelemetry(
             status: RideStatus.idle,
+            heartRateBpm: _latestHeartRateBpm,
             currentPosition: _telemetry.currentPosition,
             headingDeg: _telemetry.headingDeg,
           )
@@ -551,6 +622,10 @@ class RideViewModel extends ChangeNotifier {
       if (!btEnabled) {
         return ScanStartResult.bluetoothDisabled;
       }
+      if (_isScanningWatches) {
+        await _bleHeartRateService.stopScan();
+        _isScanningWatches = false;
+      }
     }
 
     _isScanning = true;
@@ -573,6 +648,179 @@ class RideViewModel extends ChangeNotifier {
       notifyListeners();
     });
     return ScanStartResult.started;
+  }
+
+  void setShowAllBleDevices(bool value) {
+    _showAllBleDevices = value;
+    notifyListeners();
+  }
+
+  Future<void> queryEastApexInfo() async {
+    if (!isHardwareMode) return;
+    await _bleHeartRateService.queryEastApexInfo();
+  }
+
+  Future<void> testHeartRate() async {
+    if (isHardwareMode) {
+      await _bleHeartRateService.testHeartRate();
+      return;
+    }
+
+    // Preview mode (web): simulasi pengujian detak jantung.
+    _smartwatchState = SmartwatchState(
+      connectedDeviceId: _smartwatchState.connectedDeviceId,
+      connectedDeviceName: _smartwatchState.connectedDeviceName,
+      isEastApexProtocol: _smartwatchState.isEastApexProtocol,
+      isTestingHeartRate: true,
+      batteryPercent: _smartwatchState.batteryPercent,
+      services: _smartwatchState.services,
+      statusMessage:
+          'Memeriksa detak jantung (mode preview)...',
+    );
+    notifyListeners();
+
+    await Future<void>.delayed(const Duration(seconds: 2));
+    _latestHeartRateBpm = 78;
+    _telemetry = _copyTelemetry(heartRateBpm: 78);
+    _smartwatchState = SmartwatchState(
+      connectedDeviceId: _smartwatchState.connectedDeviceId,
+      connectedDeviceName: _smartwatchState.connectedDeviceName,
+      isEastApexProtocol: _smartwatchState.isEastApexProtocol,
+      isTestingHeartRate: false,
+      heartRateBpm: 78,
+      batteryPercent: _smartwatchState.batteryPercent,
+      services: _smartwatchState.services,
+      statusMessage: 'Detak jantung terbaca: 78 BPM (mode preview).',
+    );
+    notifyListeners();
+  }
+
+  Future<ScanStartResult> triggerWatchScan() async {
+    if (_isScanningWatches) return ScanStartResult.alreadyScanning;
+
+    final status = await _permissionService.checkStatus();
+    _permissionStatus = status;
+    _hasCheckedPermissions = true;
+    if (!status.hasCoreTrackingPermissions) {
+      final updated = await requestPermissions();
+      if (!updated.hasCoreTrackingPermissions) {
+        return ScanStartResult.permissionDenied;
+      }
+    }
+
+    if (isHardwareMode) {
+      final btEnabled = await _bleCscService.isBluetoothEnabled();
+      if (!btEnabled) {
+        return ScanStartResult.bluetoothDisabled;
+      }
+      if (_isScanning) {
+        await _bleCscService.stopScan();
+        _isScanning = false;
+      }
+    }
+
+    _isScanningWatches = true;
+    notifyListeners();
+
+    if (isHardwareMode) {
+      try {
+        await _bleHeartRateService.startScan(
+          showAllDevices: _showAllBleDevices,
+          timeout: const Duration(seconds: 8),
+        );
+      } catch (_) {
+        // Biarkan UI keluar dari status scanning bila adapter Bluetooth mati.
+      }
+      Future<void>.delayed(const Duration(seconds: 8), () {
+        _isScanningWatches = false;
+        notifyListeners();
+      });
+      return ScanStartResult.started;
+    }
+
+    // Preview mode (web): tampilkan simulasi Haylou Solar Neo LS21.
+    Future<void>.delayed(const Duration(milliseconds: 800), () {
+      _watchDevices = const [
+        SensorDevice(
+          id: 'haylou-ls21-demo',
+          name: 'Haylou Solar Neo (LS21)',
+          type: SensorType.smartwatch,
+          isConnected: false,
+          rssi: -52,
+          batteryPercent: 84,
+        ),
+      ];
+      _isScanningWatches = false;
+      notifyListeners();
+    });
+    return ScanStartResult.started;
+  }
+
+  void toggleWatchConnection(String id) {
+    if (isHardwareMode) {
+      final isAlreadyConnected = _bleHeartRateService.connectedDeviceId == id;
+      if (isAlreadyConnected) {
+        unawaited(_bleHeartRateService.disconnect());
+      } else {
+        SensorDevice? match;
+        for (final d in _watchDevices) {
+          if (d.id == id) {
+            match = d;
+            break;
+          }
+        }
+        unawaited(
+          _bleHeartRateService.connect(id, fallbackName: match?.name),
+        );
+      }
+      return;
+    }
+
+    // Preview mode (web)
+    final isCurrentlyConnected = _smartwatchState.connectedDeviceId == id;
+    if (isCurrentlyConnected) {
+      _smartwatchState = const SmartwatchState(
+        statusMessage: 'Koneksi smartwatch terputus (mode preview).',
+      );
+      _latestHeartRateBpm = 0;
+    } else {
+      _smartwatchState = const SmartwatchState(
+        connectedDeviceId: 'haylou-ls21-demo',
+        connectedDeviceName: 'Haylou Solar Neo (LS21)',
+        hasHeartRateService: false,
+        heartRateBpm: 0,
+        batteryPercent: 84,
+        services: [
+          GattServiceInfo(
+            uuid: '1800',
+            label: 'Generic Access',
+            characteristics: [
+              GattCharacteristicInfo(uuid: '2A00', properties: ['READ']),
+            ],
+          ),
+          GattServiceInfo(
+            uuid: '180F',
+            label: 'Battery Service',
+            characteristics: [
+              GattCharacteristicInfo(
+                uuid: '2A19',
+                properties: ['READ', 'NOTIFY'],
+              ),
+            ],
+          ),
+        ],
+        statusMessage:
+            'Mode preview Web aktif. Jalankan di HP Android untuk memindai UUID asli Haylou Solar Neo LS21.',
+      );
+    }
+    _watchDevices = _watchDevices
+        .map(
+          (d) => d.copyWith(
+            isConnected: d.id == _smartwatchState.connectedDeviceId,
+          ),
+        )
+        .toList();
+    notifyListeners();
   }
 
   void updateWheelCircumference(int mm) {
@@ -721,6 +969,9 @@ class RideViewModel extends ChangeNotifier {
     double? distanceKm,
     int? elevationGainM,
     double? gradePercent,
+    int? heartRateBpm,
+    int? avgHeartRateBpm,
+    int? maxHeartRateBpm,
     List<double>? speedHistory,
     List<double>? cadenceHistory,
     List<LatLng>? routePoints,
@@ -738,6 +989,9 @@ class RideViewModel extends ChangeNotifier {
       distanceKm: distanceKm ?? _telemetry.distanceKm,
       elevationGainM: elevationGainM ?? _telemetry.elevationGainM,
       gradePercent: gradePercent ?? _telemetry.gradePercent,
+      heartRateBpm: heartRateBpm ?? _telemetry.heartRateBpm,
+      avgHeartRateBpm: avgHeartRateBpm ?? _telemetry.avgHeartRateBpm,
+      maxHeartRateBpm: maxHeartRateBpm ?? _telemetry.maxHeartRateBpm,
       speedHistory: speedHistory ?? _telemetry.speedHistory,
       cadenceHistory: cadenceHistory ?? _telemetry.cadenceHistory,
       routePoints: routePoints ?? _telemetry.routePoints,
@@ -752,8 +1006,11 @@ class RideViewModel extends ChangeNotifier {
     unawaited(_bleScanSub?.cancel());
     unawaited(_bleMetricsSub?.cancel());
     unawaited(_bleConnectedSub?.cancel());
+    unawaited(_watchScanSub?.cancel());
+    unawaited(_watchStateSub?.cancel());
     unawaited(_gpsTrackSub?.cancel());
     unawaited(_bleCscService.dispose());
+    unawaited(_bleHeartRateService.dispose());
     unawaited(_gpsTrackingService.dispose());
     unawaited(_sessionRepository.close());
     unawaited(_foregroundService.stopTracking());

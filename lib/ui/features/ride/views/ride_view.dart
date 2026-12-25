@@ -471,6 +471,15 @@ class _FloatingMetricsPanel extends StatelessWidget {
                   valueColor: _gradeColor(telemetry.gradePercent),
                 ),
               ),
+              if (telemetry.heartRateBpm > 0)
+                Expanded(
+                  child: _MetricReadout(
+                    value: '${telemetry.heartRateBpm}',
+                    label: 'HR (BPM)',
+                    valueSize: 18,
+                    valueColor: Colors.pinkAccent,
+                  ),
+                ),
             ],
           ),
           if (isExpanded) ...[

@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../data/services/permission_service.dart';
@@ -44,60 +45,74 @@ class _SensorsViewState extends State<SensorsView> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _handleWatchScanPressed() async {
+    final result = await widget.viewModel.triggerWatchScan();
+    if (!mounted) return;
+    if (result == ScanStartResult.bluetoothDisabled) {
+      await _promptEnableBluetooth(onEnabled: widget.viewModel.triggerWatchScan);
+    }
+  }
+
+  Future<void> _promptEnableBluetooth({
+    required Future<ScanStartResult> Function() onEnabled,
+  }) async {
+    final shouldTurnOn = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(
+              Icons.bluetooth_disabled_rounded,
+              color: AppTheme.warningAmber,
+            ),
+            SizedBox(width: 10),
+            Expanded(child: Text('Bluetooth Belum Aktif')),
+          ],
+        ),
+        content: const Text(
+          'Aktifkan Bluetooth pada smartphone Anda untuk memindai dan menghubungkan perangkat BLE.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Batal'),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            style: FilledButton.styleFrom(
+              backgroundColor: AppTheme.primaryOrange,
+              foregroundColor: Colors.white,
+            ),
+            icon: const Icon(Icons.bluetooth_rounded, size: 18),
+            label: const Text('Aktifkan'),
+          ),
+        ],
+      ),
+    );
+
+    if (shouldTurnOn == true && mounted) {
+      final turnedOn = await widget.viewModel.turnOnBluetooth();
+      if (!mounted) return;
+      if (turnedOn) {
+        await onEnabled();
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Bluetooth belum aktif. Silakan aktifkan melalui pengaturan smartphone.',
+            ),
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _handleScanPressed() async {
     final result = await widget.viewModel.triggerScan();
     if (!mounted) return;
 
     if (result == ScanStartResult.bluetoothDisabled) {
-      final shouldTurnOn = await showDialog<bool>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: const Row(
-            children: [
-              Icon(
-                Icons.bluetooth_disabled_rounded,
-                color: AppTheme.warningAmber,
-              ),
-              SizedBox(width: 10),
-              Expanded(child: Text('Bluetooth Belum Aktif')),
-            ],
-          ),
-          content: const Text(
-            'Aktifkan Bluetooth pada smartphone Anda untuk memindai dan menghubungkan sensor sepeda.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('Batal'),
-            ),
-            FilledButton.icon(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              style: FilledButton.styleFrom(
-                backgroundColor: AppTheme.primaryOrange,
-                foregroundColor: Colors.white,
-              ),
-              icon: const Icon(Icons.bluetooth_rounded, size: 18),
-              label: const Text('Aktifkan'),
-            ),
-          ],
-        ),
-      );
-
-      if (shouldTurnOn == true && mounted) {
-        final turnedOn = await widget.viewModel.turnOnBluetooth();
-        if (!mounted) return;
-        if (turnedOn) {
-          await widget.viewModel.triggerScan();
-        } else {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Bluetooth belum aktif. Silakan aktifkan melalui pengaturan smartphone.',
-              ),
-            ),
-          );
-        }
-      }
+      await _promptEnableBluetooth(onEnabled: widget.viewModel.triggerScan);
     }
   }
 
@@ -180,7 +195,12 @@ class _SensorsViewState extends State<SensorsView> with WidgetsBindingObserver {
                     ),
                     const SizedBox(height: 12),
                   ],
-                const SizedBox(height: 8),
+                const SizedBox(height: 16),
+                _SmartwatchSection(
+                  viewModel: viewModel,
+                  onScan: _handleWatchScanPressed,
+                ),
+                const SizedBox(height: 16),
                 Card(
                   child: Padding(
                     padding: const EdgeInsets.all(16),
@@ -540,6 +560,647 @@ class _EmptySensorsCard extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _SmartwatchSection extends StatefulWidget {
+  const _SmartwatchSection({
+    required this.viewModel,
+    required this.onScan,
+  });
+
+  final RideViewModel viewModel;
+  final VoidCallback onScan;
+
+  @override
+  State<_SmartwatchSection> createState() => _SmartwatchSectionState();
+}
+
+class _SmartwatchSectionState extends State<_SmartwatchSection> {
+  bool _showGattDetails = false;
+
+  Future<void> _copyGattLog(String log) async {
+    await Clipboard.setData(ClipboardData(text: log));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Log GATT disalin ke clipboard.'),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final vm = widget.viewModel;
+    final state = vm.smartwatchState;
+
+    return Card(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(
+          color: state.isConnected
+              ? Colors.pinkAccent.withValues(alpha: 0.55)
+              : AppTheme.border,
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Header
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.pinkAccent.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: const Icon(
+                    Icons.watch_rounded,
+                    color: Colors.pinkAccent,
+                    size: 22,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Smartwatch',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        state.isConnected
+                            ? (state.watchInfoText ??
+                                  state.connectedDeviceName ??
+                                  'Haylou Solar Neo')
+                            : 'Haylou Solar Neo LS21 • Detak Jantung',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppTheme.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                if (state.isConnected)
+                  OutlinedButton(
+                    onPressed: () =>
+                        vm.toggleWatchConnection(state.connectedDeviceId!),
+                    style: OutlinedButton.styleFrom(
+                      side: const BorderSide(color: Colors.pinkAccent),
+                      foregroundColor: Colors.pinkAccent,
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                    ),
+                    child: const Text('Putus'),
+                  )
+                else
+                  FilledButton.tonalIcon(
+                    onPressed: vm.isScanningWatches ? null : widget.onScan,
+                    icon: vm.isScanningWatches
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(
+                            Icons.bluetooth_searching_rounded,
+                            size: 16,
+                          ),
+                    label: Text(vm.isScanningWatches ? 'Mencari...' : 'Scan'),
+                  ),
+              ],
+            ),
+
+            // Connected Dashboard
+            if (state.isConnected) ...[
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: _WatchMetricTile(
+                      icon: Icons.favorite_rounded,
+                      iconColor: Colors.pinkAccent,
+                      label: 'Detak Jantung',
+                      value: state.heartRateBpm > 0
+                          ? '${state.heartRateBpm}'
+                          : '--',
+                      unit: state.heartRateBpm > 0
+                          ? 'BPM'
+                          : (state.isTestingHeartRate
+                                ? 'Memeriksa...'
+                                : 'Siap diuji'),
+                      highlight: state.isTestingHeartRate,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _WatchMetricTile(
+                      icon: state.isCharging
+                          ? Icons.battery_charging_full_rounded
+                          : Icons.battery_std_rounded,
+                      iconColor: AppTheme.cadenceCyan,
+                      label: 'Baterai Jam',
+                      value: state.batteryPercent != null
+                          ? '${state.batteryPercent}'
+                          : '--',
+                      unit: state.batteryPercent != null ? '%' : 'Belum dibaca',
+                    ),
+                  ),
+                ],
+              ),
+              if (state.spo2Percent != null || state.steps != null) ...[
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    if (state.spo2Percent != null)
+                      Expanded(
+                        child: _WatchMetricTile(
+                          icon: Icons.water_drop_rounded,
+                          iconColor: AppTheme.successGreen,
+                          label: 'SpO2',
+                          value: '${state.spo2Percent}',
+                          unit: '%',
+                        ),
+                      ),
+                    if (state.spo2Percent != null && state.steps != null)
+                      const SizedBox(width: 10),
+                    if (state.steps != null)
+                      Expanded(
+                        child: _WatchMetricTile(
+                          icon: Icons.directions_walk_rounded,
+                          iconColor: AppTheme.warningAmber,
+                          label: 'Langkah',
+                          value: '${state.steps}',
+                          unit: 'langkah',
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    flex: 3,
+                    child: FilledButton.icon(
+                      onPressed: state.isTestingHeartRate
+                          ? null
+                          : () => vm.testHeartRate(),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: Colors.pinkAccent,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      icon: state.isTestingHeartRate
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.favorite_rounded, size: 18),
+                      label: Text(
+                        state.isTestingHeartRate
+                            ? 'Mengambil HR...'
+                            : 'Ambil HR Terbaru',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (state.isEastApexProtocol) ...[
+                    const SizedBox(width: 8),
+                    Expanded(
+                      flex: 2,
+                      child: OutlinedButton.icon(
+                        onPressed: () => vm.queryEastApexInfo(),
+                        style: OutlinedButton.styleFrom(
+                          side: const BorderSide(color: AppTheme.cadenceCyan),
+                          foregroundColor: AppTheme.cadenceCyan,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        icon: const Icon(Icons.sync_rounded, size: 16),
+                        label: const Text(
+                          'Cek Info',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              if (state.isEastApexProtocol) ...[
+                const SizedBox(height: 8),
+                const Text(
+                  'Saat gowes direkam, GowesSpeed otomatis menyinkronkan BPM, SpO2, dan baterai tiap 15 detik. Untuk pengukuran instan, mulai HR langsung dari layar jam.',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: AppTheme.textSecondary,
+                    height: 1.35,
+                  ),
+                ),
+              ],
+              if (state.statusMessage != null) ...[
+                const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 9,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppTheme.surfaceElevated,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: state.isTestingHeartRate
+                          ? Colors.pinkAccent.withValues(alpha: 0.45)
+                          : AppTheme.border,
+                    ),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        state.isTestingHeartRate
+                            ? Icons.monitor_heart_rounded
+                            : (state.heartRateBpm > 0
+                                  ? Icons.check_circle_rounded
+                                  : Icons.info_outline_rounded),
+                        size: 16,
+                        color: state.isTestingHeartRate ||
+                                state.heartRateBpm > 0
+                            ? Colors.pinkAccent
+                            : AppTheme.warningAmber,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          state.statusMessage!,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: AppTheme.textSecondary,
+                            height: 1.35,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              if (state.services.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    TextButton.icon(
+                      onPressed: () {
+                        setState(() {
+                          _showGattDetails = !_showGattDetails;
+                        });
+                      },
+                      style: TextButton.styleFrom(
+                        foregroundColor: AppTheme.textSecondary,
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      icon: Icon(
+                        _showGattDetails
+                            ? Icons.expand_less_rounded
+                            : Icons.tune_rounded,
+                        size: 16,
+                      ),
+                      label: Text(
+                        _showGattDetails
+                            ? 'Sembunyikan Detail Teknis'
+                            : 'Detail Teknis (${state.services.length} service)',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                    const Spacer(),
+                    TextButton.icon(
+                      onPressed: () => _copyGattLog(state.formatGattLog()),
+                      style: TextButton.styleFrom(
+                        foregroundColor: AppTheme.cadenceCyan,
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      icon: const Icon(Icons.copy_rounded, size: 14),
+                      label: const Text(
+                        'Salin Log',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ],
+                ),
+                if (_showGattDetails) ...[
+                  const SizedBox(height: 4),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: AppTheme.background,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppTheme.border),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (final service in state.services) ...[
+                          Text(
+                            '${service.uuid}${service.label != null ? ' • ${service.label}' : ''}',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: AppTheme.cadenceCyan,
+                              fontFamily: 'monospace',
+                            ),
+                          ),
+                          for (final ch in service.characteristics)
+                            Padding(
+                              padding: const EdgeInsets.only(left: 10, top: 2),
+                              child: Text(
+                                '↳ ${ch.uuid} [${ch.propertiesLabel}]',
+                                style: const TextStyle(
+                                  fontSize: 10,
+                                  color: AppTheme.textSecondary,
+                                  fontFamily: 'monospace',
+                                ),
+                              ),
+                            ),
+                          const SizedBox(height: 6),
+                        ],
+                        if (state.protocolLogs.isNotEmpty) ...[
+                          const Divider(color: AppTheme.border, height: 16),
+                          const Text(
+                            'LOG PAKET EASTAPEX (8801 / 8802 / 8803)',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.pinkAccent,
+                              fontFamily: 'monospace',
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          for (final line in state.protocolLogs)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 2),
+                              child: Text(
+                                line,
+                                style: const TextStyle(
+                                  fontSize: 10,
+                                  color: AppTheme.textPrimary,
+                                  fontFamily: 'monospace',
+                                ),
+                              ),
+                            ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ] else ...[
+              // Disconnected / Scanning view
+              const SizedBox(height: 12),
+              if (state.isEastApexProtocol) ...[
+                const SizedBox(height: 8),
+                const Text(
+                  'Saat gowes direkam, GowesSpeed otomatis menyinkronkan BPM, SpO2, dan baterai tiap 15 detik. Untuk pengukuran instan, mulai HR langsung dari layar jam.',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: AppTheme.textSecondary,
+                    height: 1.35,
+                  ),
+                ),
+              ],
+              if (state.statusMessage != null) ...[
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Text(
+                    state.statusMessage!,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: AppTheme.textSecondary,
+                    ),
+                  ),
+                ),
+              ],
+              if (vm.watchDevices.isEmpty)
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 14,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppTheme.surfaceElevated,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: AppTheme.border),
+                  ),
+                  child: const Text(
+                    'Dekatkan Haylou Solar Neo LS21 ke smartphone lalu tekan Scan untuk menghubungkan.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: AppTheme.textSecondary,
+                    ),
+                  ),
+                )
+              else
+                for (final watch in vm.watchDevices) ...[
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppTheme.surfaceElevated,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: AppTheme.border),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.watch_outlined,
+                          color: AppTheme.textSecondary,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                watch.name,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              Text(
+                                '${watch.typeLabel} • ${watch.rssi} dBm',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: AppTheme.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton.tonal(
+                          onPressed: state.isConnecting
+                              ? null
+                              : () => vm.toggleWatchConnection(watch.id),
+                          style: FilledButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          child: const Text('Hubungkan'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  FilterChip(
+                    label: const Text(
+                      'Tampilkan semua BLE',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    selected: vm.showAllBleDevices,
+                    onSelected: vm.setShowAllBleDevices,
+                    selectedColor: Colors.pinkAccent.withValues(alpha: 0.2),
+                    side: BorderSide(
+                      color: vm.showAllBleDevices
+                          ? Colors.pinkAccent
+                          : AppTheme.border,
+                    ),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  const Text(
+                    'jika jam tidak muncul',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: AppTheme.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _WatchMetricTile extends StatelessWidget {
+  const _WatchMetricTile({
+    required this.icon,
+    required this.iconColor,
+    required this.label,
+    required this.value,
+    required this.unit,
+    this.highlight = false,
+  });
+
+  final IconData icon;
+  final Color iconColor;
+  final String label;
+  final String value;
+  final String unit;
+  final bool highlight;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      decoration: BoxDecoration(
+        color: highlight
+            ? iconColor.withValues(alpha: 0.12)
+            : AppTheme.surfaceElevated,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: highlight
+              ? iconColor.withValues(alpha: 0.55)
+              : AppTheme.border,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 15, color: iconColor),
+              const SizedBox(width: 5),
+              Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: AppTheme.textSecondary,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Text(
+                value,
+                style: const TextStyle(
+                  fontSize: 24,
+                  fontWeight: FontWeight.w800,
+                  height: 1.0,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Text(
+                  unit,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: AppTheme.textSecondary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }

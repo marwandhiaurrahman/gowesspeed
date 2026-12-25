@@ -2,7 +2,108 @@ import 'package:latlong2/latlong.dart';
 
 enum RideStatus { idle, recording, paused }
 
-enum SensorType { speed, cadence, speedAndCadence }
+enum SensorType { speed, cadence, speedAndCadence, heartRate, smartwatch }
+
+class GattCharacteristicInfo {
+  const GattCharacteristicInfo({
+    required this.uuid,
+    required this.properties,
+  });
+
+  final String uuid;
+  final List<String> properties;
+
+  String get propertiesLabel =>
+      properties.isEmpty ? '-' : properties.join(', ');
+}
+
+class GattServiceInfo {
+  const GattServiceInfo({
+    required this.uuid,
+    required this.characteristics,
+    this.label,
+  });
+
+  final String uuid;
+  final String? label;
+  final List<GattCharacteristicInfo> characteristics;
+}
+
+class SmartwatchState {
+  const SmartwatchState({
+    this.connectedDeviceId,
+    this.connectedDeviceName,
+    this.isConnecting = false,
+    this.hasHeartRateService = false,
+    this.isEastApexProtocol = false,
+    this.isTestingHeartRate = false,
+    this.watchInfoText,
+    this.isCharging = false,
+    this.heartRateBpm = 0,
+    this.spo2Percent,
+    this.steps,
+    this.stress,
+    this.batteryPercent,
+    this.services = const [],
+    this.protocolLogs = const [],
+    this.statusMessage,
+  });
+
+  final String? connectedDeviceId;
+  final String? connectedDeviceName;
+  final bool isConnecting;
+  final bool hasHeartRateService;
+  final bool isEastApexProtocol;
+  final bool isTestingHeartRate;
+  final String? watchInfoText;
+  final bool isCharging;
+  final int heartRateBpm;
+  final int? spo2Percent;
+  final int? steps;
+  final int? stress;
+  final int? batteryPercent;
+  final List<GattServiceInfo> services;
+  final List<String> protocolLogs;
+  final String? statusMessage;
+
+  bool get isConnected => connectedDeviceId != null;
+
+  String formatGattLog() {
+    final buffer = StringBuffer();
+    buffer.writeln(
+      'Perangkat: ${connectedDeviceName ?? '-'} (${connectedDeviceId ?? '-'})',
+    );
+    buffer.writeln(
+      'Heart Rate 0x180D: ${hasHeartRateService ? 'Tersedia' : 'Tidak ditemukan'}',
+    );
+    if (isEastApexProtocol) {
+      buffer.writeln('Protokol Terdeteksi: EastApex (Service 8800)');
+    }
+    if (watchInfoText != null && watchInfoText!.isNotEmpty) {
+      buffer.writeln('Info Jam: $watchInfoText');
+    }
+    if (batteryPercent != null) {
+      buffer.writeln(
+        'Baterai: $batteryPercent%${isCharging ? ' (Mengisi)' : ''}',
+      );
+    }
+    buffer.writeln('Jumlah Service: ${services.length}');
+    for (final service in services) {
+      final labelPart = service.label != null ? ' (${service.label})' : '';
+      buffer.writeln('\nSERVICE ${service.uuid}$labelPart');
+      for (final ch in service.characteristics) {
+        buffer.writeln('  CHAR ${ch.uuid} [${ch.propertiesLabel}]');
+      }
+    }
+    if (protocolLogs.isNotEmpty) {
+      buffer.writeln('\n--- LOG PAKET EASTAPEX ---');
+      for (final line in protocolLogs) {
+        buffer.writeln(line);
+      }
+    }
+    return buffer.toString().trim();
+  }
+}
 
 class SensorDevice {
   const SensorDevice({
@@ -25,6 +126,8 @@ class SensorDevice {
     SensorType.speed => 'Sensor Kecepatan',
     SensorType.cadence => 'Sensor Cadence',
     SensorType.speedAndCadence => 'Speed & Cadence (CSC)',
+    SensorType.heartRate => 'Heart Rate Monitor (0x180D)',
+    SensorType.smartwatch => 'Smartwatch BLE',
   };
 
   SensorDevice copyWith({bool? isConnected}) {
@@ -51,6 +154,9 @@ class RideTelemetry {
     this.distanceKm = 0.0,
     this.elevationGainM = 0,
     this.gradePercent = 0.0,
+    this.heartRateBpm = 0,
+    this.avgHeartRateBpm = 0,
+    this.maxHeartRateBpm = 0,
     this.speedHistory = const [],
     this.cadenceHistory = const [],
     this.routePoints = const [],
@@ -68,6 +174,9 @@ class RideTelemetry {
   final double distanceKm;
   final int elevationGainM;
   final double gradePercent;
+  final int heartRateBpm;
+  final int avgHeartRateBpm;
+  final int maxHeartRateBpm;
   final List<double> speedHistory;
   final List<double> cadenceHistory;
   final List<LatLng> routePoints;
