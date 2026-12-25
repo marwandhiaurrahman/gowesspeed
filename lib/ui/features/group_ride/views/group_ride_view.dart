@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../domain/models/group_ride_models.dart';
@@ -151,10 +152,14 @@ class _GroupRideViewState extends State<GroupRideView> {
                       _MusicSyncCard(
                         enabled: widget.viewModel.isMusicSyncEnabled,
                         isBroadcasting: state.isBroadcastingMusic,
+                        isUploading: state.isUploadingMusic,
+                        sharedMusicTitle: state.sharedMusicTitle,
                         remoteBroadcaster: state.remoteMusicBroadcaster,
                         onChanged: widget.viewModel.setMusicSyncEnabled,
                         onToggleBroadcast:
                             widget.viewModel.toggleMusicBroadcast,
+                        onShareMp3: widget.viewModel.pickAndShareMusicFile,
+                        onClearSharedMusic: widget.viewModel.clearSharedMusic,
                       ),
                       const SizedBox(height: 16),
                       _ParticipantsCard(participants: state.participants),
@@ -894,19 +899,30 @@ class _MusicSyncCard extends StatelessWidget {
   const _MusicSyncCard({
     required this.enabled,
     required this.isBroadcasting,
+    required this.isUploading,
+    required this.sharedMusicTitle,
     required this.remoteBroadcaster,
     required this.onChanged,
     required this.onToggleBroadcast,
+    required this.onShareMp3,
+    required this.onClearSharedMusic,
   });
 
   final bool enabled;
   final bool isBroadcasting;
+  final bool isUploading;
+  final String? sharedMusicTitle;
   final String? remoteBroadcaster;
   final ValueChanged<bool> onChanged;
   final VoidCallback onToggleBroadcast;
+  final VoidCallback onShareMp3;
+  final VoidCallback onClearSharedMusic;
 
   @override
   Widget build(BuildContext context) {
+    final isAndroid =
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -919,37 +935,49 @@ class _MusicSyncCard extends StatelessWidget {
                   width: 40,
                   height: 40,
                   decoration: BoxDecoration(
-                    color: AppTheme.primaryOrange.withValues(alpha: 0.16),
+                    color: (isAndroid
+                            ? AppTheme.cadenceCyan
+                            : AppTheme.primaryOrange)
+                        .withValues(alpha: 0.16),
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Icon(
                     isBroadcasting
                         ? Icons.podcasts_rounded
+                        : isAndroid
+                        ? Icons.sync_rounded
                         : Icons.music_note_rounded,
                     color: isBroadcasting
                         ? AppTheme.successGreen
+                        : isAndroid
+                        ? AppTheme.cadenceCyan
                         : AppTheme.primaryOrange,
                     size: 22,
                   ),
                 ),
                 const SizedBox(width: 12),
-                const Expanded(
+                Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Siarkan Musik (LiveKit Track)',
-                        style: TextStyle(
+                        isAndroid
+                            ? 'Musik Bersama (Sinkronisasi)'
+                            : 'Siarkan Musik (LiveKit Track)',
+                        style: const TextStyle(
                           fontSize: 14,
                           fontWeight: FontWeight.w700,
                           color: AppTheme.textPrimary,
                         ),
                       ),
-                      SizedBox(height: 2),
+                      const SizedBox(height: 2),
                       Text(
-                        'Bagikan audio lagu yang sedang diputar di HP ini '
-                        'langsung ke room tanpa upload file.',
-                        style: TextStyle(
+                        isAndroid
+                            ? 'Putar lagu dengan judul sama bersama grup. '
+                                  'Play, pause, dan posisi akan disinkronkan otomatis.'
+                            : 'Bagikan audio lagu yang sedang diputar di HP ini '
+                                  'langsung ke room tanpa upload file.',
+                        style: const TextStyle(
                           fontSize: 11.5,
                           color: AppTheme.textSecondary,
                           height: 1.35,
@@ -996,29 +1024,104 @@ class _MusicSyncCard extends StatelessWidget {
                 ),
               ),
             ],
+            if (sharedMusicTitle != null) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: AppTheme.cadenceCyan.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: AppTheme.cadenceCyan.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.library_music_rounded,
+                      color: AppTheme.cadenceCyan,
+                      size: 18,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Lagu room: $sharedMusicTitle',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: AppTheme.cadenceCyan,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: onClearSharedMusic,
+                      tooltip: 'Hapus lagu sementara dari room',
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        size: 18,
+                        color: AppTheme.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 12),
             SizedBox(
               width: double.infinity,
               child: FilledButton.icon(
-                onPressed: onToggleBroadcast,
+                onPressed: isUploading ? null : onShareMp3,
                 style: FilledButton.styleFrom(
-                  backgroundColor: isBroadcasting
-                      ? const Color(0xFFEF4444)
-                      : AppTheme.primaryOrange,
+                  backgroundColor: AppTheme.primaryOrange,
                 ),
-                icon: Icon(
-                  isBroadcasting
-                      ? Icons.stop_circle_outlined
-                      : Icons.podcasts_rounded,
-                  size: 20,
-                ),
+                icon: isUploading
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.upload_file_rounded, size: 20),
                 label: Text(
-                  isBroadcasting
-                      ? 'Hentikan Siaran Musik'
-                      : 'Siarkan Audio Musik ke Grup',
+                  isUploading
+                      ? 'Mengunggah ke Server Room...'
+                      : 'Pilih & Bagikan MP3 ke Grup',
                 ),
               ),
             ),
+            if (!isAndroid) ...[
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: onToggleBroadcast,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: isBroadcasting
+                        ? const Color(0xFFEF4444)
+                        : AppTheme.textPrimary,
+                  ),
+                  icon: Icon(
+                    isBroadcasting
+                        ? Icons.stop_circle_outlined
+                        : Icons.podcasts_rounded,
+                    size: 18,
+                  ),
+                  label: Text(
+                    isBroadcasting
+                        ? 'Hentikan Siaran Tab Audio'
+                        : 'Siarkan Audio Tab (Web)',
+                  ),
+                ),
+              ),
+            ],
             const SizedBox(height: 12),
             const Divider(height: 1, color: AppTheme.border),
             const SizedBox(height: 10),

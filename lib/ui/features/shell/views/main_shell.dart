@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../../data/services/local_music_service.dart';
 import '../../../../data/services/ride_foreground_service.dart';
 import '../../group_ride/view_models/group_ride_view_model.dart';
 import '../../group_ride/views/group_ride_view.dart';
@@ -51,10 +52,60 @@ class _MainShellState extends State<MainShell> {
           isPlaying: command.isPlaying,
           positionMs: command.positionMs,
           sentAtMs: command.sentAtMs,
+          streamUrl: command.streamUrl,
         ),
       );
     };
-    _musicViewModel.onLocalPlaybackChanged = (trackId, isPlaying, position) {
+    _groupRideViewModel.onSharedMusicUploaded = (title, streamUrl) {
+      unawaited(
+        _musicViewModel.playSharedStream(
+          title: title,
+          streamUrl: streamUrl,
+        ),
+      );
+    };
+    _groupRideViewModel.onSharedMusicCleared = () {
+      unawaited(_musicViewModel.stopSharedStream());
+    };
+    _groupRideViewModel.onQueryLocalPlaybackState = (title) {
+      final current = _musicViewModel.currentTrack;
+      if (current == null || current.title != title) return null;
+      return (
+        isPlaying: _musicViewModel.isPlaying,
+        position: _musicViewModel.position,
+      );
+    };
+    _musicViewModel.onLocalPlaybackChanged = (
+      trackId,
+      isPlaying,
+      position, {
+      String? streamUrl,
+    }) {
+      if (streamUrl != null && streamUrl.isNotEmpty) {
+        unawaited(
+          _groupRideViewModel.broadcastMusicSync(
+            trackId: trackId,
+            isPlaying: isPlaying,
+            position: position,
+            streamUrl: streamUrl,
+          ),
+        );
+        return;
+      }
+
+      final current = _musicViewModel.currentTrack;
+      if (current != null && !current.path.startsWith('http')) {
+        unawaited(
+          _groupRideViewModel.autoShareLocalTrack(
+            track: current,
+            isPlaying: isPlaying,
+            position: position,
+            musicService: const LocalMusicService(),
+          ),
+        );
+        return;
+      }
+
       unawaited(
         _groupRideViewModel.broadcastMusicSync(
           trackId: trackId,

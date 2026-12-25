@@ -6,6 +6,7 @@ import android.provider.DocumentsContract
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -45,9 +46,44 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
+                    "copyAudioToTempFile" -> {
+                        val uriString = call.argument<String>("uri")
+                        val fileName = call.argument<String>("fileName") ?: "shared_audio.mp3"
+                        if (uriString.isNullOrBlank()) {
+                            result.error("INVALID_URI", "URI file audio kosong.", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            val tempPath = copyAudioToTempFile(uriString, fileName)
+                            result.success(tempPath)
+                        } catch (e: Exception) {
+                            result.error(
+                                "COPY_ERROR",
+                                "Gagal menyiapkan file audio untuk diunggah: ${e.message}",
+                                null
+                            )
+                        }
+                    }
+
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun copyAudioToTempFile(uriString: String, rawFileName: String): String {
+        val uri = Uri.parse(uriString)
+        val safeName = rawFileName.replace(Regex("[^a-zA-Z0-9._-]+"), "_")
+        val targetDir = File(cacheDir, "shared_music")
+        if (!targetDir.exists()) {
+            targetDir.mkdirs()
+        }
+        val targetFile = File(targetDir, safeName)
+        contentResolver.openInputStream(uri)?.use { input ->
+            targetFile.outputStream().use { output ->
+                input.copyTo(output, bufferSize = 65536)
+            }
+        } ?: throw IllegalStateException("Tidak dapat membuka aliran file audio.")
+        return targetFile.absolutePath
     }
 
     private fun listAudioFilesFromTree(treeUriString: String): List<Map<String, Any>> {

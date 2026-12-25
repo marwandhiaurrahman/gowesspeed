@@ -49,11 +49,17 @@ class MusicViewModel extends ChangeNotifier {
   bool _isDucked = false;
   bool _isApplyingRemoteSync = false;
   String? _lastSyncNotice;
+  String? _activeStreamUrl;
+  String? _activeStreamTitle;
 
   /// Callback saat pengguna lokal mengubah playback (play/pause/seek),
   /// dipakai untuk broadcast sinkronisasi musik ke room Gowes Bareng.
-  void Function(String trackId, bool isPlaying, Duration position)?
-  onLocalPlaybackChanged;
+  void Function(
+    String trackId,
+    bool isPlaying,
+    Duration position, {
+    String? streamUrl,
+  })? onLocalPlaybackChanged;
 
   bool get isSupportedPlatform => _musicService.isSupportedPlatform;
   String? get selectedFolderPath => _selectedFolderPath;
@@ -66,10 +72,22 @@ class MusicViewModel extends ChangeNotifier {
   List<AudioTrack> get tracks => _tracks;
   int? get currentIndex => _currentIndex;
   AudioTrack? get currentTrack {
+    if (_activeStreamUrl != null && _activeStreamTitle != null) {
+      return AudioTrack(
+        title: _activeStreamTitle!,
+        path: _activeStreamUrl!,
+        fileName: _activeStreamTitle!,
+        extension: 'stream',
+        sizeBytes: 0,
+      );
+    }
     final idx = _currentIndex;
     if (idx == null || idx < 0 || idx >= _tracks.length) return null;
     return _tracks[idx];
   }
+
+  String? get activeStreamUrl => _activeStreamUrl;
+  bool get isPlayingSharedStream => _activeStreamUrl != null;
 
   bool get isPlaying => _isPlaying;
   bool get isLoadingTrack => _isLoadingTrack;
@@ -95,34 +113,107 @@ class MusicViewModel extends ChangeNotifier {
     } catch (_) {}
   }
 
+  /// Memutar file musik sementara yang diunggah ke server room.
+  Future<void> playSharedStream({
+    required String title,
+    required String streamUrl,
+    Duration position = Duration.zero,
+    bool autoPlay = true,
+  }) async {
+    _errorMessage = null;
+    _lastSyncNotice = null;
+    _activeStreamUrl = streamUrl;
+    _activeStreamTitle = title;
+    _currentIndex = null;
+    _isLoadingTrack = true;
+    notifyListeners();
+
+    try {
+      await _permissionService.requestNotificationPermission();
+      await _player.setAudioSource(
+        AudioSource.uri(
+          Uri.parse(streamUrl),
+          headers: const {'ngrok-skip-browser-warning': 'true'},
+        ),
+        initialPosition: position,
+      );
+      _duration = _player.duration ?? Duration.zero;
+      _position = position;
+      if (autoPlay) {
+        await _player.play();
+      }
+      _syncMusicNotification();
+      notifyListeners();
+    } catch (e) {
+      _errorMessage = 'Gagal memutar musik bersama "$title": $e';
+      _isLoadingTrack = false;
+      notifyListeners();
+    }
+  }
+
+  /// Menghentikan pemutaran lagu bersama (stream URL) dan kembali ke idle.
+  Future<void> stopSharedStream() async {
+    if (_activeStreamUrl == null) return;
+    _activeStreamUrl = null;
+    _activeStreamTitle = null;
+    _position = Duration.zero;
+    _duration = Duration.zero;
+    await _player.stop();
+    _syncMusicNotification();
+    notifyListeners();
+  }
+
   /// Menyesuaikan pemutar musik lokal berdasarkan perintah sinkronisasi
   /// dari anggota lain di room Gowes Bareng (timestamp sync).
+  /// Jika [streamUrl] disertakan, audio diputar langsung dari server room
+  /// tanpa perlu memiliki file tersebut di folder lokal.
   Future<void> applyRemoteSync({
     required String trackId,
     required bool isPlaying,
     required int positionMs,
     required int sentAtMs,
+    String? streamUrl,
   }) async {
+    final trimmedUrl = streamUrl?.trim() ?? '';
     final normalizedTarget = trackId.trim().toLowerCase();
-    if (normalizedTarget.isEmpty) return;
-
-    final matchIndex = _tracks.indexWhere(
-      (t) => t.title.trim().toLowerCase() == normalizedTarget,
-    );
-
-    if (matchIndex < 0) {
-      _lastSyncNotice = 'Lagu "$trackId" tidak ditemukan di folder lokal.';
-      notifyListeners();
-      return;
-    }
+    if (normalizedTarget.isEmpty && trimmedUrl.isEmpty) return;
 
     _lastSyncNotice = null;
     _isApplyingRemoteSync = true;
     try {
-      if (_currentIndex != matchIndex) {
-        _currentIndex = matchIndex;
-        await _setSourceForTrack(_tracks[matchIndex]);
-        _duration = _player.duration ?? Duration.zero;
+      if (trimmedUrl.isNotEmpty) {
+        if (_activeStreamUrl != trimmedUrl) {
+          _activeStreamUrl = trimmedUrl;
+          _activeStreamTitle = trackId.trim().isEmpty
+              ? 'Musik Bersama'
+              : trackId.trim();
+          _currentIndex = null;
+          await _player.setAudioSource(
+            AudioSource.uri(
+              Uri.parse(trimmedUrl),
+              headers: const {'ngrok-skip-browser-warning': 'true'},
+            ),
+          );
+          _duration = _player.duration ?? Duration.zero;
+        }
+      } else {
+        final matchIndex = _tracks.indexWhere(
+          (t) => t.title.trim().toLowerCase() == normalizedTarget,
+        );
+
+        if (matchIndex < 0) {
+          _lastSyncNotice = 'Lagu "$trackId" tidak ditemukan di folder lokal.';
+          notifyListeners();
+          return;
+        }
+
+        _activeStreamUrl = null;
+        _activeStreamTitle = null;
+        if (_currentIndex != matchIndex) {
+          _currentIndex = matchIndex;
+          await _setSourceForTrack(_tracks[matchIndex]);
+          _duration = _player.duration ?? Duration.zero;
+        }
       }
 
       // Kompensasi latensi jaringan jika lagu sedang diputar.
@@ -171,6 +262,7 @@ class MusicViewModel extends ChangeNotifier {
       track.title,
       isPlaying,
       overridePosition ?? _position,
+      streamUrl: _activeStreamUrl,
     );
   }
 
@@ -315,6 +407,8 @@ class MusicViewModel extends ChangeNotifier {
   Future<void> playTrackAt(int index) async {
     if (index < 0 || index >= _tracks.length) return;
     _errorMessage = null;
+    _activeStreamUrl = null;
+    _activeStreamTitle = null;
     _currentIndex = index;
     _isLoadingTrack = true;
     notifyListeners();
@@ -337,7 +431,7 @@ class MusicViewModel extends ChangeNotifier {
 
   /// Play atau Pause lagu aktif.
   Future<void> togglePlayPause() async {
-    if (_tracks.isEmpty) return;
+    if (_tracks.isEmpty && _activeStreamUrl == null) return;
     _errorMessage = null;
 
     if (_player.playing) {
@@ -346,12 +440,13 @@ class MusicViewModel extends ChangeNotifier {
       return;
     }
 
-    if (_currentIndex == null) {
+    if (_activeStreamUrl == null && _currentIndex == null) {
       await playTrackAt(0);
       return;
     }
 
-    if (_player.processingState == ProcessingState.idle) {
+    if (_activeStreamUrl == null &&
+        _player.processingState == ProcessingState.idle) {
       await playTrackAt(_currentIndex!);
       return;
     }

@@ -1,13 +1,19 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:path/path.dart' as p;
 
 import '../../../../data/services/livekit_group_service.dart';
 import '../../../../data/services/livekit_token_service.dart';
+import '../../../../data/services/local_music_service.dart';
 import '../../../../data/services/permission_service.dart';
 import '../../../../data/services/ride_foreground_service.dart';
+import '../../../../data/services/room_music_service.dart';
 import '../../../../domain/models/group_ride_models.dart';
+import '../../../../domain/models/music_models.dart';
 
 /// ViewModel untuk mengelola sesi Gowes Bareng (LiveKit):
 /// koneksi room, kontrol mikrofon (PTT / Open Mic / Mute),
@@ -16,19 +22,37 @@ class GroupRideViewModel extends ChangeNotifier {
   GroupRideViewModel({
     LiveKitGroupService? liveKitService,
     LiveKitTokenService? tokenService,
+    RoomMusicService? roomMusicService,
     PermissionService? permissionService,
     RideForegroundService? foregroundService,
   }) : _liveKitService =
            liveKitService ??
            LiveKitGroupService(foregroundService: foregroundService),
        _tokenService = tokenService ?? const LiveKitTokenService(),
+       _roomMusicService = roomMusicService ?? const RoomMusicService(),
        _permissionService = permissionService ?? const PermissionService() {
     _bindStreams();
   }
 
   final LiveKitGroupService _liveKitService;
   final LiveKitTokenService _tokenService;
+  final RoomMusicService _roomMusicService;
   final PermissionService _permissionService;
+
+  String? _roomMusicEndpointUrl;
+  String? _uploadingTrackTitle;
+  String? _lastAutoSharedTrackTitle;
+  String? _lastAutoSharedStreamUrl;
+
+  /// Callback saat host selesai mengunggah lagu MP3 ke server room.
+  void Function(String title, String streamUrl)? onSharedMusicUploaded;
+
+  /// Callback saat lagu bersama di room dihapus/dihentikan oleh host.
+  VoidCallback? onSharedMusicCleared;
+
+  /// Callback untuk membaca posisi & status putar terbaru setelah auto-upload selesai.
+  ({bool isPlaying, Duration position})? Function(String title)?
+  onQueryLocalPlaybackState;
 
   StreamSubscription<GroupConnectionStatus>? _statusSub;
   StreamSubscription<List<GroupParticipant>>? _participantsSub;
@@ -80,6 +104,14 @@ class GroupRideViewModel extends ChangeNotifier {
 
     _musicSyncSub = _liveKitService.musicSyncStream.listen((event) {
       if (!_isMusicSyncEnabled) return;
+      final streamUrl = event.command.streamUrl;
+      if (streamUrl != null && streamUrl.isNotEmpty) {
+        _state = _state.copyWith(
+          sharedMusicTitle: event.command.trackId,
+          sharedMusicUrl: streamUrl,
+        );
+        notifyListeners();
+      }
       onMusicSyncReceived?.call(event.command, event.senderIdentity);
     });
 
@@ -133,6 +165,8 @@ class GroupRideViewModel extends ChangeNotifier {
         roomName: trimmedRoom,
         displayName: trimmedName,
       );
+      _roomMusicEndpointUrl = _roomMusicService
+          .resolveEndpointFromTokenServer(trimmedServer);
       return await joinRoom(url: tokenData.url, token: tokenData.token);
     } catch (e) {
       final message = e.toString().replaceFirst('Exception: ', '');
@@ -194,6 +228,10 @@ class GroupRideViewModel extends ChangeNotifier {
 
   /// Keluar dari room aktif.
   Future<void> leaveRoom() async {
+    _roomMusicEndpointUrl = null;
+    _uploadingTrackTitle = null;
+    _lastAutoSharedTrackTitle = null;
+    _lastAutoSharedStreamUrl = null;
     await _liveKitService.disconnect();
     _state = const GroupRideState();
     notifyListeners();
@@ -254,6 +292,220 @@ class GroupRideViewModel extends ChangeNotifier {
     }
   }
 
+  /// Memilih file audio lokal (MP3/M4A/WAV/dll), mengunggahnya ke server
+  /// sementara milik room, lalu memutar & menyinkronkannya ke seluruh anggota.
+  Future<bool> pickAndShareMusicFile() async {
+    if (!_state.isConnected) return false;
+    final endpoint = _roomMusicEndpointUrl;
+    final roomName = _state.roomName;
+    if (endpoint == null ||
+        endpoint.isEmpty ||
+        roomName == null ||
+        roomName.isEmpty) {
+      _state = _state.copyWith(
+        errorMessage:
+            'Fitur unggah MP3 memerlukan koneksi lewat Token Server PHP.',
+      );
+      notifyListeners();
+      return false;
+    }
+
+    try {
+      final picked = await FilePicker.pickFiles(
+        dialogTitle: 'Pilih Lagu untuk Dibagikan ke Grup',
+        type: FileType.custom,
+        allowedExtensions: const [
+          'mp3',
+          'm4a',
+          'aac',
+          'wav',
+          'ogg',
+          'flac',
+          'opus',
+        ],
+      );
+      if (picked.isEmpty) return false;
+
+      final file = picked.first;
+      final rawTitle = p.basenameWithoutExtension(file.name).trim();
+      final title = rawTitle.isEmpty ? 'Musik Bersama' : rawTitle;
+
+      _state = _state.copyWith(isUploadingMusic: true, clearError: true);
+      notifyListeners();
+
+      final localPath = kIsWeb ? null : file.path;
+      final fileBytes = localPath == null ? await file.readAsBytes() : null;
+
+      final uploaded = await _roomMusicService.uploadTrack(
+        endpointUrl: endpoint,
+        roomName: roomName,
+        title: title,
+        filePath: localPath,
+        bytes: fileBytes,
+        fileName: file.name,
+      );
+
+      _state = _state.copyWith(
+        isUploadingMusic: false,
+        sharedMusicTitle: uploaded.title,
+        sharedMusicUrl: uploaded.streamUrl,
+        clearError: true,
+      );
+      _lastAutoSharedTrackTitle = uploaded.title;
+      _lastAutoSharedStreamUrl = uploaded.streamUrl;
+      notifyListeners();
+
+      // Putar lokal & broadcast URL ke semua anggota di room.
+      onSharedMusicUploaded?.call(uploaded.title, uploaded.streamUrl);
+      await broadcastMusicSync(
+        trackId: uploaded.title,
+        isPlaying: true,
+        position: Duration.zero,
+        streamUrl: uploaded.streamUrl,
+      );
+      return true;
+    } catch (e) {
+      final message = e.toString().replaceFirst('Exception: ', '');
+      _state = _state.copyWith(
+        isUploadingMusic: false,
+        errorMessage: 'Gagal membagikan MP3: $message',
+      );
+      notifyListeners();
+      return false;
+    }
+  }
+
+  /// Otomatis mengunggah lagu lokal yang sedang diputar user di tab Musik
+  /// ke server room (sekali per lagu), lalu mengirim `streamUrl` ke semua
+  /// anggota room tanpa mengganggu pemutaran lokal di HP pengirim.
+  Future<void> autoShareLocalTrack({
+    required AudioTrack track,
+    required bool isPlaying,
+    required Duration position,
+    required LocalMusicService musicService,
+  }) async {
+    if (!_state.isConnected || !_isMusicSyncEnabled) return;
+    if (_state.isBroadcastingMusic || _state.remoteMusicBroadcaster != null) {
+      return;
+    }
+
+    // Jika lagu ini sudah pernah diunggah, langsung kirim sync dengan URL cache.
+    if (_lastAutoSharedTrackTitle == track.title &&
+        _lastAutoSharedStreamUrl != null) {
+      await broadcastMusicSync(
+        trackId: track.title,
+        isPlaying: isPlaying,
+        position: position,
+        streamUrl: _lastAutoSharedStreamUrl,
+      );
+      return;
+    }
+
+    // Hanya mulai auto-upload saat user menekan Play (bukan Pause).
+    if (!isPlaying) return;
+
+    final endpoint = _roomMusicEndpointUrl;
+    final roomName = _state.roomName;
+    if (endpoint == null ||
+        endpoint.isEmpty ||
+        roomName == null ||
+        roomName.isEmpty) {
+      await broadcastMusicSync(
+        trackId: track.title,
+        isPlaying: isPlaying,
+        position: position,
+      );
+      return;
+    }
+
+    // Hindari upload ganda jika lagu yang sama sedang diunggah.
+    if (_uploadingTrackTitle == track.title) return;
+    _uploadingTrackTitle = track.title;
+
+    _state = _state.copyWith(isUploadingMusic: true, clearError: true);
+    notifyListeners();
+
+    String? tempPathToDelete;
+    try {
+      final prepared = await musicService.prepareUploadableFile(track);
+      if (prepared.isTemp) {
+        tempPathToDelete = prepared.path;
+      }
+
+      final uploaded = await _roomMusicService.uploadTrack(
+        endpointUrl: endpoint,
+        roomName: roomName,
+        title: track.title,
+        filePath: prepared.path,
+        fileName: track.fileName,
+      );
+
+      _lastAutoSharedTrackTitle = track.title;
+      _lastAutoSharedStreamUrl = uploaded.streamUrl;
+
+      _state = _state.copyWith(
+        isUploadingMusic: false,
+        sharedMusicTitle: uploaded.title,
+        sharedMusicUrl: uploaded.streamUrl,
+        clearError: true,
+      );
+      notifyListeners();
+
+      final latest = onQueryLocalPlaybackState?.call(track.title);
+      await broadcastMusicSync(
+        trackId: uploaded.title,
+        isPlaying: latest?.isPlaying ?? isPlaying,
+        position: latest?.position ?? position,
+        streamUrl: uploaded.streamUrl,
+      );
+    } catch (e) {
+      final raw = e.toString();
+      final message = raw.contains('MissingPluginException')
+          ? 'Aplikasi belum di-rebuild. Jalankan ulang "flutter run" / install APK baru.'
+          : raw.replaceFirst('Exception: ', '');
+      _state = _state.copyWith(
+        isUploadingMusic: false,
+        errorMessage: 'Gagal auto-share "${track.title}": $message',
+      );
+      notifyListeners();
+      // Tetap kirim perintah sinkronisasi judul agar anggota yang punya file sama
+      // tetap ikut tersinkronisasi meskipun auto-upload gagal.
+      await broadcastMusicSync(
+        trackId: track.title,
+        isPlaying: isPlaying,
+        position: position,
+      );
+    } finally {
+      _uploadingTrackTitle = null;
+      if (tempPathToDelete != null) {
+        try {
+          final tempFile = File(tempPathToDelete);
+          if (await tempFile.exists()) {
+            await tempFile.delete();
+          }
+        } catch (_) {}
+      }
+    }
+  }
+
+  /// Menghapus file MP3 sementara dari server room dan menghentikan musik bersama.
+  Future<void> clearSharedMusic() async {
+    final endpoint = _roomMusicEndpointUrl;
+    final roomName = _state.roomName;
+    if (endpoint != null && roomName != null && roomName.isNotEmpty) {
+      await _roomMusicService.deleteRoomTrack(
+        endpointUrl: endpoint,
+        roomName: roomName,
+      );
+    }
+
+    _lastAutoSharedTrackTitle = null;
+    _lastAutoSharedStreamUrl = null;
+    _state = _state.copyWith(clearSharedMusic: true);
+    notifyListeners();
+    onSharedMusicCleared?.call();
+  }
+
   /// Mengirim perintah sinkronisasi musik (play/pause/posisi) ke seluruh room.
   /// Dilewati otomatis saat sedang menyiarkan/menerima track musik LiveKit
   /// agar tidak terjadi audio ganda (echo) di sisi pendengar.
@@ -261,6 +513,7 @@ class GroupRideViewModel extends ChangeNotifier {
     required String trackId,
     required bool isPlaying,
     required Duration position,
+    String? streamUrl,
   }) async {
     if (!_state.isConnected || !_isMusicSyncEnabled) return;
     if (_state.isBroadcastingMusic || _state.remoteMusicBroadcaster != null) {
@@ -273,6 +526,7 @@ class GroupRideViewModel extends ChangeNotifier {
         isPlaying: isPlaying,
         positionMs: position.inMilliseconds,
         sentAtMs: DateTime.now().millisecondsSinceEpoch,
+        streamUrl: streamUrl,
       ),
     );
   }

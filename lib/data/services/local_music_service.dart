@@ -207,6 +207,28 @@ class LocalMusicService {
     }
   }
 
+  /// Menyiapkan file lokal yang dapat diunggah melalui HTTP MultipartRequest.
+  /// Di Android, `content://` URI disalin sementara ke `cacheDir`.
+  Future<({String path, bool isTemp})> prepareUploadableFile(
+    AudioTrack track,
+  ) async {
+    if (!track.path.startsWith('content://')) {
+      return (path: track.path, isTemp: false);
+    }
+
+    final tempPath = await _androidMusicChannel.invokeMethod<String>(
+      'copyAudioToTempFile',
+      <String, dynamic>{
+        'uri': track.path,
+        'fileName': track.fileName,
+      },
+    );
+    if (tempPath == null || tempPath.isEmpty) {
+      throw const FileSystemException('Gagal menyalin file audio sementara.');
+    }
+    return (path: tempPath, isTemp: true);
+  }
+
   Future<File> _getConfigFile() async {
     final baseDir = await getDatabasesPath();
     final dir = Directory(baseDir);

@@ -151,6 +151,7 @@ class MusicSyncCommand {
     required this.isPlaying,
     required this.positionMs,
     required this.sentAtMs,
+    this.streamUrl,
   });
 
   static const String topic = 'gowes_music_sync';
@@ -159,6 +160,7 @@ class MusicSyncCommand {
   final bool isPlaying;
   final int positionMs;
   final int sentAtMs;
+  final String? streamUrl;
 
   Map<String, dynamic> toJson() => {
     'type': topic,
@@ -166,6 +168,7 @@ class MusicSyncCommand {
     'isPlaying': isPlaying,
     'positionMs': positionMs,
     'ts': sentAtMs,
+    if (streamUrl != null && streamUrl!.isNotEmpty) 'streamUrl': streamUrl,
   };
 
   List<int> toBytes() => utf8.encode(jsonEncode(toJson()));
@@ -179,6 +182,8 @@ class MusicSyncCommand {
       final trackId = decoded['trackId'] as String?;
       if (trackId == null || trackId.isEmpty) return null;
 
+      final rawUrl = decoded['streamUrl'] as String?;
+
       return MusicSyncCommand(
         trackId: trackId,
         isPlaying: decoded['isPlaying'] as bool? ?? false,
@@ -186,6 +191,9 @@ class MusicSyncCommand {
         sentAtMs:
             (decoded['ts'] as num?)?.toInt() ??
             DateTime.now().millisecondsSinceEpoch,
+        streamUrl: (rawUrl == null || rawUrl.trim().isEmpty)
+            ? null
+            : rawUrl.trim(),
       );
     } catch (_) {
       return null;
@@ -202,6 +210,9 @@ class GroupRideState {
     this.isMicEnabled = false,
     this.isDuckingAudio = false,
     this.isBroadcastingMusic = false,
+    this.isUploadingMusic = false,
+    this.sharedMusicTitle,
+    this.sharedMusicUrl,
     this.remoteMusicBroadcaster,
     this.participants = const [],
     this.errorMessage,
@@ -213,6 +224,9 @@ class GroupRideState {
   final bool isMicEnabled;
   final bool isDuckingAudio;
   final bool isBroadcastingMusic;
+  final bool isUploadingMusic;
+  final String? sharedMusicTitle;
+  final String? sharedMusicUrl;
   final String? remoteMusicBroadcaster;
   final List<GroupParticipant> participants;
   final String? errorMessage;
@@ -232,12 +246,16 @@ class GroupRideState {
     bool? isMicEnabled,
     bool? isDuckingAudio,
     bool? isBroadcastingMusic,
+    bool? isUploadingMusic,
+    String? sharedMusicTitle,
+    String? sharedMusicUrl,
     String? remoteMusicBroadcaster,
     List<GroupParticipant>? participants,
     String? errorMessage,
     bool clearError = false,
     bool clearRoom = false,
     bool clearRemoteBroadcaster = false,
+    bool clearSharedMusic = false,
   }) {
     return GroupRideState(
       status: status ?? this.status,
@@ -246,6 +264,13 @@ class GroupRideState {
       isMicEnabled: isMicEnabled ?? this.isMicEnabled,
       isDuckingAudio: isDuckingAudio ?? this.isDuckingAudio,
       isBroadcastingMusic: isBroadcastingMusic ?? this.isBroadcastingMusic,
+      isUploadingMusic: isUploadingMusic ?? this.isUploadingMusic,
+      sharedMusicTitle: clearSharedMusic
+          ? null
+          : (sharedMusicTitle ?? this.sharedMusicTitle),
+      sharedMusicUrl: clearSharedMusic
+          ? null
+          : (sharedMusicUrl ?? this.sharedMusicUrl),
       remoteMusicBroadcaster: clearRemoteBroadcaster
           ? null
           : (remoteMusicBroadcaster ?? this.remoteMusicBroadcaster),
