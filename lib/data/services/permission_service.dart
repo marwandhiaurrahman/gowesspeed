@@ -114,6 +114,21 @@ class PermissionService {
     return storageResult.isGranted || storageResult.isLimited;
   }
 
+  /// Meminta izin mikrofon untuk voice chat grup (LiveKit).
+  Future<bool> requestMicrophonePermission() async {
+    if (!_isAndroid) {
+      return true;
+    }
+
+    final status = await Permission.microphone.status;
+    if (status.isGranted || status.isLimited) {
+      return true;
+    }
+
+    final result = await Permission.microphone.request();
+    return result.isGranted || result.isLimited;
+  }
+
   Future<bool> openAppSettingsPage() async {
     if (!_isAndroid) return false;
     return openAppSettings();

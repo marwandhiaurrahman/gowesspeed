@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../domain/models/ride_models.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../group_ride/view_models/group_ride_view_model.dart';
 import '../../music/view_models/music_view_model.dart';
 import '../view_models/ride_view_model.dart';
 import 'widgets/route_map_card.dart';
@@ -18,12 +19,16 @@ class RideView extends StatefulWidget {
     required this.onOpenSensors,
     this.musicViewModel,
     this.onOpenMusic,
+    this.groupRideViewModel,
+    this.onOpenGroup,
   });
 
   final RideViewModel viewModel;
   final VoidCallback onOpenSensors;
   final MusicViewModel? musicViewModel;
   final VoidCallback? onOpenMusic;
+  final GroupRideViewModel? groupRideViewModel;
+  final VoidCallback? onOpenGroup;
 
   @override
   State<RideView> createState() => _RideViewState();
@@ -96,9 +101,11 @@ class _RideViewState extends State<RideView> {
 
   @override
   Widget build(BuildContext context) {
-    final listenable = widget.musicViewModel != null
-        ? Listenable.merge([widget.viewModel, widget.musicViewModel!])
-        : widget.viewModel;
+    final listenable = Listenable.merge([
+      widget.viewModel,
+      if (widget.musicViewModel != null) widget.musicViewModel!,
+      if (widget.groupRideViewModel != null) widget.groupRideViewModel!,
+    ]);
 
     return ListenableBuilder(
       listenable: listenable,
@@ -110,6 +117,7 @@ class _RideViewState extends State<RideView> {
             !widget.viewModel.isHardwareMode ||
             t.currentPosition != null;
         final musicVm = widget.musicViewModel;
+        final groupState = widget.groupRideViewModel?.state;
 
         return Stack(
           children: [
@@ -123,6 +131,7 @@ class _RideViewState extends State<RideView> {
                 headingDeg: t.headingDeg,
                 showCurrentMarker:
                     t.currentPosition != null || !widget.viewModel.isHardwareMode,
+                remoteParticipants: groupState?.remoteParticipants ?? const [],
                 onUserDrag: () {
                   if (_followRider) {
                     setState(() {
@@ -184,6 +193,21 @@ class _RideViewState extends State<RideView> {
                         Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
+                            if (widget.onOpenGroup != null) ...[
+                              _FloatingCircleButton(
+                                tooltip: (groupState?.isConnected ?? false)
+                                    ? 'Gowes Bareng aktif (${groupState!.participants.length})'
+                                    : 'Gowes Bareng (Voice & Peta Grup)',
+                                icon: (groupState?.anyoneElseSpeaking ?? false)
+                                    ? Icons.record_voice_over_rounded
+                                    : Icons.groups_rounded,
+                                iconColor: (groupState?.isConnected ?? false)
+                                    ? AppTheme.successGreen
+                                    : Colors.white,
+                                onTap: widget.onOpenGroup!,
+                              ),
+                              const SizedBox(height: 10),
+                            ],
                             _FloatingCircleButton(
                               tooltip: _isDarkMap
                                   ? 'Mode Peta Terang'

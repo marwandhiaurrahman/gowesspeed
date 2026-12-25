@@ -1,6 +1,10 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../data/services/ride_foreground_service.dart';
+import '../../group_ride/view_models/group_ride_view_model.dart';
+import '../../group_ride/views/group_ride_view.dart';
 import '../../history/views/history_view.dart';
 import '../../music/view_models/music_view_model.dart';
 import '../../music/views/music_view.dart';
@@ -25,12 +29,71 @@ class _MainShellState extends State<MainShell> {
   late final MusicViewModel _musicViewModel = MusicViewModel(
     foregroundService: _foregroundService,
   );
+  late final GroupRideViewModel _groupRideViewModel = GroupRideViewModel();
+  Timer? _groupLocationTimer;
   int _selectedIndex = 0;
 
   @override
+  void initState() {
+    super.initState();
+    _groupRideViewModel.addListener(_syncAudioDucking);
+    _groupRideViewModel.onMusicSyncReceived = (command, _) {
+      unawaited(
+        _musicViewModel.applyRemoteSync(
+          trackId: command.trackId,
+          isPlaying: command.isPlaying,
+          positionMs: command.positionMs,
+          sentAtMs: command.sentAtMs,
+        ),
+      );
+    };
+    _musicViewModel.onLocalPlaybackChanged = (trackId, isPlaying, position) {
+      unawaited(
+        _groupRideViewModel.broadcastMusicSync(
+          trackId: trackId,
+          isPlaying: isPlaying,
+          position: position,
+        ),
+      );
+    };
+    _groupLocationTimer = Timer.periodic(
+      const Duration(seconds: 2),
+      (_) => _broadcastGroupLocationIfNeeded(),
+    );
+  }
+
+  void _syncAudioDucking() {
+    final shouldDuck =
+        _groupRideViewModel.state.isConnected &&
+        _groupRideViewModel.state.isDuckingAudio;
+    unawaited(_musicViewModel.setDucked(shouldDuck));
+  }
+
+  void _broadcastGroupLocationIfNeeded() {
+    if (!_groupRideViewModel.state.isConnected) return;
+    final t = _viewModel.telemetry;
+    final pos = t.currentPosition;
+    if (pos == null) return;
+
+    unawaited(
+      _groupRideViewModel.broadcastLocation(
+        position: pos,
+        speedKmh: t.speedKmh,
+        cadenceRpm: t.cadenceRpm,
+        headingDeg: t.headingDeg,
+      ),
+    );
+  }
+
+  @override
   void dispose() {
+    _groupLocationTimer?.cancel();
+    _groupRideViewModel.removeListener(_syncAudioDucking);
+    _groupRideViewModel.onMusicSyncReceived = null;
+    _musicViewModel.onLocalPlaybackChanged = null;
     _viewModel.dispose();
     _musicViewModel.dispose();
+    _groupRideViewModel.dispose();
     super.dispose();
   }
 
@@ -46,11 +109,14 @@ class _MainShellState extends State<MainShell> {
       RideView(
         viewModel: _viewModel,
         musicViewModel: _musicViewModel,
+        groupRideViewModel: _groupRideViewModel,
         onOpenSensors: () => _openTab(1),
         onOpenMusic: () => _openTab(2),
+        onOpenGroup: () => _openTab(3),
       ),
       SensorsView(viewModel: _viewModel),
       MusicView(viewModel: _musicViewModel),
+      GroupRideView(viewModel: _groupRideViewModel),
       HistoryView(viewModel: _viewModel),
     ];
 
@@ -69,6 +135,11 @@ class _MainShellState extends State<MainShell> {
         icon: Icon(Icons.library_music_outlined),
         selectedIcon: Icon(Icons.library_music),
         label: 'Musik',
+      ),
+      NavigationDestination(
+        icon: Icon(Icons.groups_outlined),
+        selectedIcon: Icon(Icons.groups),
+        label: 'Grup',
       ),
       NavigationDestination(
         icon: Icon(Icons.history_outlined),
@@ -112,6 +183,11 @@ class _MainShellState extends State<MainShell> {
                         icon: Icon(Icons.library_music_outlined),
                         selectedIcon: Icon(Icons.library_music),
                         label: Text('Musik'),
+                      ),
+                      NavigationRailDestination(
+                        icon: Icon(Icons.groups_outlined),
+                        selectedIcon: Icon(Icons.groups),
+                        label: Text('Grup'),
                       ),
                       NavigationRailDestination(
                         icon: Icon(Icons.history_outlined),

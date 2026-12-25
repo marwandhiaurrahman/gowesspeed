@@ -46,6 +46,14 @@ class MusicViewModel extends ChangeNotifier {
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
   String? _errorMessage;
+  bool _isDucked = false;
+  bool _isApplyingRemoteSync = false;
+  String? _lastSyncNotice;
+
+  /// Callback saat pengguna lokal mengubah playback (play/pause/seek),
+  /// dipakai untuk broadcast sinkronisasi musik ke room Gowes Bareng.
+  void Function(String trackId, bool isPlaying, Duration position)?
+  onLocalPlaybackChanged;
 
   bool get isSupportedPlatform => _musicService.isSupportedPlatform;
   String? get selectedFolderPath => _selectedFolderPath;
@@ -73,6 +81,98 @@ class MusicViewModel extends ChangeNotifier {
   Duration get duration => _duration;
   String? get errorMessage => _errorMessage;
   bool get hasTracks => _tracks.isNotEmpty;
+  bool get isDucked => _isDucked;
+  String? get lastSyncNotice => _lastSyncNotice;
+
+  /// Menurunkan volume saat ada teman bicara (audio ducking),
+  /// lalu mengembalikannya ke normal saat sepi.
+  Future<void> setDucked(bool ducked) async {
+    if (_isDucked == ducked) return;
+    _isDucked = ducked;
+    notifyListeners();
+    try {
+      await _player.setVolume(ducked ? 0.25 : 1.0);
+    } catch (_) {}
+  }
+
+  /// Menyesuaikan pemutar musik lokal berdasarkan perintah sinkronisasi
+  /// dari anggota lain di room Gowes Bareng (timestamp sync).
+  Future<void> applyRemoteSync({
+    required String trackId,
+    required bool isPlaying,
+    required int positionMs,
+    required int sentAtMs,
+  }) async {
+    final normalizedTarget = trackId.trim().toLowerCase();
+    if (normalizedTarget.isEmpty) return;
+
+    final matchIndex = _tracks.indexWhere(
+      (t) => t.title.trim().toLowerCase() == normalizedTarget,
+    );
+
+    if (matchIndex < 0) {
+      _lastSyncNotice = 'Lagu "$trackId" tidak ditemukan di folder lokal.';
+      notifyListeners();
+      return;
+    }
+
+    _lastSyncNotice = null;
+    _isApplyingRemoteSync = true;
+    try {
+      if (_currentIndex != matchIndex) {
+        _currentIndex = matchIndex;
+        await _setSourceForTrack(_tracks[matchIndex]);
+        _duration = _player.duration ?? Duration.zero;
+      }
+
+      // Kompensasi latensi jaringan jika lagu sedang diputar.
+      var targetMs = positionMs;
+      if (isPlaying) {
+        final latencyMs = (DateTime.now().millisecondsSinceEpoch - sentAtMs)
+            .clamp(0, 5000);
+        targetMs += latencyMs;
+      }
+
+      var targetPos = Duration(milliseconds: targetMs < 0 ? 0 : targetMs);
+      if (_duration > Duration.zero && targetPos > _duration) {
+        targetPos = _duration;
+      }
+
+      final driftMs = (_player.position - targetPos).inMilliseconds.abs();
+      if (driftMs > 350) {
+        await _player.seek(targetPos);
+        _position = targetPos;
+      }
+
+      if (isPlaying && !_player.playing) {
+        await _permissionService.requestNotificationPermission();
+        await _player.play();
+      } else if (!isPlaying && _player.playing) {
+        await _player.pause();
+      }
+
+      _syncMusicNotification();
+      notifyListeners();
+    } catch (_) {
+      // Abaikan error sync sementara agar tidak mengganggu sesi gowes.
+    } finally {
+      _isApplyingRemoteSync = false;
+    }
+  }
+
+  void _emitLocalPlaybackSync({
+    required bool isPlaying,
+    Duration? overridePosition,
+  }) {
+    if (_isApplyingRemoteSync) return;
+    final track = currentTrack;
+    if (track == null) return;
+    onLocalPlaybackChanged?.call(
+      track.title,
+      isPlaying,
+      overridePosition ?? _position,
+    );
+  }
 
   void _bindPlayerStreams() {
     _playerStateSub = _player.playerStateStream.listen((state) {
@@ -224,6 +324,10 @@ class MusicViewModel extends ChangeNotifier {
       await _setSourceForTrack(_tracks[index]);
       await _player.play();
       _syncMusicNotification();
+      _emitLocalPlaybackSync(
+        isPlaying: true,
+        overridePosition: Duration.zero,
+      );
     } catch (e) {
       _errorMessage = 'Tidak bisa memutar "${_tracks[index].title}".';
       _isLoadingTrack = false;
@@ -238,6 +342,7 @@ class MusicViewModel extends ChangeNotifier {
 
     if (_player.playing) {
       await _player.pause();
+      _emitLocalPlaybackSync(isPlaying: false);
       return;
     }
 
@@ -257,6 +362,7 @@ class MusicViewModel extends ChangeNotifier {
 
     await _permissionService.requestNotificationPermission();
     await _player.play();
+    _emitLocalPlaybackSync(isPlaying: true);
   }
 
   /// Pindah ke lagu berikutnya.
@@ -287,6 +393,10 @@ class MusicViewModel extends ChangeNotifier {
     await _player.seek(clamped);
     _position = clamped;
     notifyListeners();
+    _emitLocalPlaybackSync(
+      isPlaying: _isPlaying,
+      overridePosition: clamped,
+    );
   }
 
   void toggleShuffle() {

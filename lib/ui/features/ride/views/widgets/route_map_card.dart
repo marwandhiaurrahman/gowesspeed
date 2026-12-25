@@ -5,6 +5,7 @@ import 'package:latlong2/latlong.dart' hide Path;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/theme/app_theme.dart';
+import '../../../../../domain/models/group_ride_models.dart';
 
 class LiveRideMap extends StatelessWidget {
   const LiveRideMap({
@@ -15,6 +16,7 @@ class LiveRideMap extends StatelessWidget {
     required this.isDarkMap,
     this.headingDeg,
     this.showCurrentMarker = true,
+    this.remoteParticipants = const [],
     this.onUserDrag,
   });
 
@@ -24,6 +26,7 @@ class LiveRideMap extends StatelessWidget {
   final bool isDarkMap;
   final double? headingDeg;
   final bool showCurrentMarker;
+  final List<GroupParticipant> remoteParticipants;
   final VoidCallback? onUserDrag;
 
   /// Dark mode inversion matrix for OpenStreetMap raster tiles.
@@ -88,6 +91,14 @@ class LiveRideMap extends StatelessWidget {
                   ),
                 ),
               ),
+            for (final friend in remoteParticipants)
+              if (friend.lastLocation != null)
+                Marker(
+                  point: friend.lastLocation!,
+                  width: 96,
+                  height: 54,
+                  child: _GroupFriendMarker(participant: friend),
+                ),
             if (showCurrentMarker)
               Marker(
                 point: currentPosition,
@@ -211,4 +222,70 @@ class _HeadingMarkerPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+class _GroupFriendMarker extends StatelessWidget {
+  const _GroupFriendMarker({required this.participant});
+
+  final GroupParticipant participant;
+
+  @override
+  Widget build(BuildContext context) {
+    final ringColor = participant.isSpeaking
+        ? AppTheme.successGreen
+        : AppTheme.cadenceCyan;
+    final initial = participant.displayName.trim().isNotEmpty
+        ? participant.displayName.trim()[0].toUpperCase()
+        : '?';
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          decoration: BoxDecoration(
+            color: const Color(0xE00B0D11),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: ringColor.withValues(alpha: 0.8)),
+          ),
+          child: Text(
+            '${participant.displayName} · ${participant.speedKmh.toStringAsFixed(0)}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 9.5,
+              fontWeight: FontWeight.w700,
+              color: Colors.white,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+        const SizedBox(height: 2),
+        Container(
+          width: 24,
+          height: 24,
+          decoration: BoxDecoration(
+            color: ringColor,
+            shape: BoxShape.circle,
+            border: Border.all(color: Colors.white, width: 2),
+            boxShadow: [
+              BoxShadow(
+                color: ringColor.withValues(alpha: 0.5),
+                blurRadius: participant.isSpeaking ? 10 : 4,
+              ),
+            ],
+          ),
+          alignment: Alignment.center,
+          child: Text(
+            initial,
+            style: const TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w900,
+              color: Color(0xFF06161C),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 }
