@@ -64,6 +64,8 @@ class LiveKitGroupService {
     _connectionStatusController.add(GroupConnectionStatus.connecting);
 
     try {
+      await _configureAudioForMusicCoexistence();
+
       final room = Room(
         roomOptions: const RoomOptions(
           adaptiveStream: true,
@@ -261,9 +263,49 @@ class LiveKitGroupService {
     }
 
     if (emitDisconnected) {
+      await _releaseAudioSession();
       _connectionStatusController.add(GroupConnectionStatus.disconnected);
       _participantsController.add(const []);
     }
+  }
+
+  /// Menyesuaikan audio session LiveKit di Android agar tidak merebut fokus
+  /// audio eksklusif dari `just_audio` dan tidak mengarahkan suara ke earpiece
+  /// sehingga musik lokal tetap terdengar jelas selama voice chat.
+  Future<void> _configureAudioForMusicCoexistence() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      // ignore: experimental_member_use
+      await AudioManager.instance.setAudioSessionOptions(
+        // ignore: experimental_member_use
+        const AudioSessionOptions.communication(
+          // ignore: experimental_member_use
+          android: AndroidAudioSessionConfiguration(
+            // ignore: experimental_member_use
+            audioMode: AndroidAudioMode.inCommunication,
+            manageAudioFocus: false,
+            // ignore: experimental_member_use
+            streamType: AndroidAudioStreamType.music,
+            // ignore: experimental_member_use
+            usageType: AndroidAudioAttributesUsageType.media,
+            // ignore: experimental_member_use
+            contentType: AndroidAudioAttributesContentType.music,
+            forceAudioRouting: false,
+          ),
+        ),
+      );
+      await AudioManager.instance.setSpeakerOutputPreferred(true);
+    } catch (_) {
+      // Abaikan jika perangkat tidak mendukung penyesuaian audio session ini.
+    }
+  }
+
+  Future<void> _releaseAudioSession() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      // ignore: experimental_member_use
+      await AudioManager.instance.deactivateAudioSession();
+    } catch (_) {}
   }
 
   void _bindRoomEvents(EventsListener<RoomEvent> listener) {

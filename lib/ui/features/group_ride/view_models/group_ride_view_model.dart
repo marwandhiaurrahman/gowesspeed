@@ -30,7 +30,8 @@ class GroupRideViewModel extends ChangeNotifier {
            LiveKitGroupService(foregroundService: foregroundService),
        _tokenService = tokenService ?? const LiveKitTokenService(),
        _roomMusicService = roomMusicService ?? const RoomMusicService(),
-       _permissionService = permissionService ?? const PermissionService() {
+       _permissionService = permissionService ?? const PermissionService(),
+       _foregroundService = foregroundService {
     _bindStreams();
   }
 
@@ -38,6 +39,7 @@ class GroupRideViewModel extends ChangeNotifier {
   final LiveKitTokenService _tokenService;
   final RoomMusicService _roomMusicService;
   final PermissionService _permissionService;
+  final RideForegroundService? _foregroundService;
 
   String? _roomMusicEndpointUrl;
   String? _uploadingTrackTitle;
@@ -86,6 +88,7 @@ class GroupRideViewModel extends ChangeNotifier {
         clearRoom: status == GroupConnectionStatus.disconnected,
         clearError: status == GroupConnectionStatus.connected,
       );
+      _syncRoomNotification();
       notifyListeners();
     });
 
@@ -99,6 +102,7 @@ class GroupRideViewModel extends ChangeNotifier {
         participants: list,
         isDuckingAudio: anyoneSpeaking,
       );
+      _syncRoomNotification();
       notifyListeners();
     });
 
@@ -226,6 +230,19 @@ class GroupRideViewModel extends ChangeNotifier {
     }
   }
 
+  void _syncRoomNotification() {
+    final fg = _foregroundService;
+    if (fg == null) return;
+    final connected = _state.isConnected;
+    unawaited(
+      fg.updateRoomState(
+        isConnected: connected,
+        roomName: connected ? _state.roomName : null,
+        participantCount: connected ? _state.participants.length : 0,
+      ),
+    );
+  }
+
   /// Keluar dari room aktif.
   Future<void> leaveRoom() async {
     _roomMusicEndpointUrl = null;
@@ -234,6 +251,7 @@ class GroupRideViewModel extends ChangeNotifier {
     _lastAutoSharedStreamUrl = null;
     await _liveKitService.disconnect();
     _state = const GroupRideState();
+    _syncRoomNotification();
     notifyListeners();
   }
 
@@ -533,6 +551,10 @@ class GroupRideViewModel extends ChangeNotifier {
 
   @override
   void dispose() {
+    final fg = _foregroundService;
+    if (fg != null) {
+      unawaited(fg.updateRoomState(isConnected: false));
+    }
     unawaited(_statusSub?.cancel());
     unawaited(_participantsSub?.cancel());
     unawaited(_musicSyncSub?.cancel());

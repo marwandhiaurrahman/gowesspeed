@@ -19,7 +19,13 @@ class MusicViewModel extends ChangeNotifier {
     RideForegroundService? foregroundService,
     AudioPlayer? audioPlayer,
   }) : _foregroundService = foregroundService ?? RideForegroundService(),
-       _player = audioPlayer ?? AudioPlayer() {
+       _player =
+           audioPlayer ??
+           AudioPlayer(
+             handleInterruptions: false,
+             handleAudioSessionActivation: false,
+             androidApplyAudioAttributes: false,
+           ) {
     _bindPlayerStreams();
     unawaited(_restoreLastFolder());
   }
@@ -113,6 +119,12 @@ class MusicViewModel extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<void> _ensurePlaybackVolume() async {
+    try {
+      await _player.setVolume(_isDucked ? 0.25 : 1.0);
+    } catch (_) {}
+  }
+
   /// Memutar file musik sementara yang diunggah ke server room.
   Future<void> playSharedStream({
     required String title,
@@ -140,6 +152,7 @@ class MusicViewModel extends ChangeNotifier {
       _duration = _player.duration ?? Duration.zero;
       _position = position;
       if (autoPlay) {
+        await _ensurePlaybackVolume();
         await _player.play();
       }
       _syncMusicNotification();
@@ -237,6 +250,7 @@ class MusicViewModel extends ChangeNotifier {
 
       if (isPlaying && !_player.playing) {
         await _permissionService.requestNotificationPermission();
+        await _ensurePlaybackVolume();
         await _player.play();
       } else if (!isPlaying && _player.playing) {
         await _player.pause();
@@ -416,6 +430,7 @@ class MusicViewModel extends ChangeNotifier {
     try {
       await _permissionService.requestNotificationPermission();
       await _setSourceForTrack(_tracks[index]);
+      await _ensurePlaybackVolume();
       await _player.play();
       _syncMusicNotification();
       _emitLocalPlaybackSync(
@@ -456,6 +471,7 @@ class MusicViewModel extends ChangeNotifier {
     }
 
     await _permissionService.requestNotificationPermission();
+    await _ensurePlaybackVolume();
     await _player.play();
     _emitLocalPlaybackSync(isPlaying: true);
   }

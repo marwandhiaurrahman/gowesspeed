@@ -54,7 +54,14 @@ class RideForegroundService {
   bool _isMusicPlaying = false;
   String? _musicTitle;
 
+  bool _isInRoom = false;
+  String? _roomName;
+  int _roomParticipantCount = 0;
+
+  bool _isAppInBackground = false;
   bool _isMediaProjectionActive = false;
+
+  Future<void> _syncQueue = Future.value();
 
   bool get isSupported =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -143,6 +150,39 @@ class RideForegroundService {
     await _syncService(force: true);
   }
 
+  /// Memperbarui status koneksi room Gowes Bareng agar notifikasi tetap
+  /// tampil saat pengguna sudah masuk ke room.
+  Future<void> updateRoomState({
+    required bool isConnected,
+    String? roomName,
+    int participantCount = 0,
+  }) async {
+    final normalizedRoom = isConnected ? roomName?.trim() : null;
+    final finalRoom = (normalizedRoom == null || normalizedRoom.isEmpty)
+        ? null
+        : normalizedRoom;
+    final finalCount = isConnected ? participantCount : 0;
+
+    final changed =
+        _isInRoom != isConnected ||
+        _roomName != finalRoom ||
+        _roomParticipantCount != finalCount;
+    _isInRoom = isConnected;
+    _roomName = finalRoom;
+    _roomParticipantCount = finalCount;
+
+    if (!changed) return;
+    await _syncService(force: true);
+  }
+
+  /// Menandai apakah aplikasi sedang berada di belakang layar (background)
+  /// sehingga notifikasi standby tetap muncul.
+  Future<void> setAppInBackground(bool inBackground) async {
+    if (_isAppInBackground == inBackground) return;
+    _isAppInBackground = inBackground;
+    await _syncService(force: true);
+  }
+
   /// Mengaktifkan atau menonaktifkan tipe `mediaProjection` pada foreground
   /// service. Wajib dipanggil **setelah** user menyetujui dialog izin
   /// `MediaProjection` (`Hardware.instance.requestCapturePermission()`) dan
@@ -153,76 +193,93 @@ class RideForegroundService {
     await _syncService(force: true);
   }
 
-  Future<void> _syncService({bool force = false}) async {
+  Future<void> _syncService({bool force = false}) {
+    final next = _syncQueue.then((_) => _performSync(force: force));
+    _syncQueue = next.catchError((_) {});
+    return next;
+  }
+
+  Future<void> _performSync({bool force = false}) async {
     if (!isSupported) return;
 
-    final shouldRun =
-        _isRideActive || _isMusicPlaying || _isMediaProjectionActive;
-    final isRunning = await FlutterForegroundTask.isRunningService;
+    try {
+      final shouldRun =
+          _isRideActive ||
+          _isMusicPlaying ||
+          _isMediaProjectionActive ||
+          _isInRoom ||
+          _isAppInBackground;
+      final isRunning = await FlutterForegroundTask.isRunningService;
 
-    if (!shouldRun) {
-      if (isRunning) {
-        await FlutterForegroundTask.stopService();
+      if (!shouldRun) {
+        if (isRunning) {
+          await FlutterForegroundTask.stopService();
+        }
+        _hasLocationServiceType = false;
+        _hasMediaProjectionServiceType = false;
+        _lastNotificationUpdate = null;
+        return;
       }
-      _hasLocationServiceType = false;
-      _hasMediaProjectionServiceType = false;
-      _lastNotificationUpdate = null;
-      return;
-    }
 
-    final now = DateTime.now();
-    if (!force &&
-        isRunning &&
-        _lastNotificationUpdate != null &&
-        now.difference(_lastNotificationUpdate!) < const Duration(seconds: 2)) {
-      return;
-    }
+      final now = DateTime.now();
+      if (!force &&
+          isRunning &&
+          _lastNotificationUpdate != null &&
+          now.difference(_lastNotificationUpdate!) <
+              const Duration(seconds: 2)) {
+        return;
+      }
 
-    init();
-    final title = _buildNotificationTitle();
-    final text = _buildNotificationText();
-    final desiredTypes = _desiredServiceTypes();
+      init();
+      final title = _buildNotificationTitle();
+      final text = _buildNotificationText();
+      final desiredTypes = _desiredServiceTypes();
 
-    if (!isRunning) {
-      await FlutterForegroundTask.startService(
-        serviceId: _serviceId,
-        serviceTypes: desiredTypes,
+      if (!isRunning) {
+        await FlutterForegroundTask.startService(
+          serviceId: _serviceId,
+          serviceTypes: desiredTypes,
+          notificationTitle: title,
+          notificationText: text,
+          callback: rideForegroundStartCallback,
+        );
+        _hasLocationServiceType = _isRideActive;
+        _hasMediaProjectionServiceType = _isMediaProjectionActive;
+        _lastNotificationUpdate = now;
+        return;
+      }
+
+      // Jika service sebelumnya berjalan tanpa tipe yang baru dibutuhkan
+      // (location atau mediaProjection), restart service agar tipe baru
+      // terdaftar di Android 14+.
+      final needsLocationUpgrade = _isRideActive && !_hasLocationServiceType;
+      final needsProjectionUpgrade =
+          _isMediaProjectionActive && !_hasMediaProjectionServiceType;
+      if (needsLocationUpgrade || needsProjectionUpgrade) {
+        await FlutterForegroundTask.stopService();
+        await FlutterForegroundTask.startService(
+          serviceId: _serviceId,
+          serviceTypes: desiredTypes,
+          notificationTitle: title,
+          notificationText: text,
+          callback: rideForegroundStartCallback,
+        );
+        _hasLocationServiceType = _isRideActive;
+        _hasMediaProjectionServiceType = _isMediaProjectionActive;
+        _lastNotificationUpdate = now;
+        return;
+      }
+
+      _lastNotificationUpdate = now;
+      await FlutterForegroundTask.updateService(
         notificationTitle: title,
         notificationText: text,
-        callback: rideForegroundStartCallback,
       );
-      _hasLocationServiceType = _isRideActive;
-      _hasMediaProjectionServiceType = _isMediaProjectionActive;
-      _lastNotificationUpdate = now;
-      return;
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('RideForegroundService sync error: $e');
+      }
     }
-
-    // Jika service sebelumnya berjalan tanpa tipe yang baru dibutuhkan
-    // (location atau mediaProjection), restart service agar tipe baru
-    // terdaftar di Android 14+.
-    final needsLocationUpgrade = _isRideActive && !_hasLocationServiceType;
-    final needsProjectionUpgrade =
-        _isMediaProjectionActive && !_hasMediaProjectionServiceType;
-    if (needsLocationUpgrade || needsProjectionUpgrade) {
-      await FlutterForegroundTask.stopService();
-      await FlutterForegroundTask.startService(
-        serviceId: _serviceId,
-        serviceTypes: desiredTypes,
-        notificationTitle: title,
-        notificationText: text,
-        callback: rideForegroundStartCallback,
-      );
-      _hasLocationServiceType = _isRideActive;
-      _hasMediaProjectionServiceType = _isMediaProjectionActive;
-      _lastNotificationUpdate = now;
-      return;
-    }
-
-    _lastNotificationUpdate = now;
-    await FlutterForegroundTask.updateService(
-      notificationTitle: title,
-      notificationText: text,
-    );
   }
 
   List<ForegroundServiceTypes> _desiredServiceTypes() {
@@ -248,36 +305,74 @@ class RideForegroundService {
       return 'GowesSpeed • Siaran Musik Aktif';
     }
     if (_isRideActive) {
-      if (_isRidePaused) {
-        return _isMusicPlaying
-            ? 'GowesSpeed • Dijeda • Musik Aktif'
-            : 'GowesSpeed • Dijeda';
+      final parts = <String>[_isRidePaused ? 'Dijeda' : 'Tracking'];
+      if (_isInRoom) parts.add('Room');
+      if (_isMusicPlaying) parts.add('Musik');
+
+      if (parts.length == 1) {
+        return _isRidePaused
+            ? 'GowesSpeed • Dijeda'
+            : 'GowesSpeed • Tracking Aktif';
       }
-      return _isMusicPlaying
-          ? 'GowesSpeed • Tracking & Musik Aktif'
-          : 'GowesSpeed • Tracking Aktif';
+      if (parts.length == 2 && _isMusicPlaying && !_isRidePaused) {
+        return 'GowesSpeed • Tracking & Musik Aktif';
+      }
+      return 'GowesSpeed • ${parts.join(' • ')}';
     }
-    return 'GowesSpeed • Musik Aktif';
+    if (_isInRoom) {
+      return _isMusicPlaying
+          ? 'GowesSpeed • Room & Musik Aktif'
+          : 'GowesSpeed • Terhubung ke Room';
+    }
+    if (_isMusicPlaying) {
+      return 'GowesSpeed • Musik Aktif';
+    }
+    return 'GowesSpeed • Siaga di Background';
   }
 
   String _buildNotificationText() {
     final musicPart = _musicTitle != null ? '♪ $_musicTitle' : '♪ Musik aktif';
+    final roomPart = _formatRoomLabel();
 
     if (_isMediaProjectionActive && !_isRideActive) {
-      return 'Menyiarkan audio musik ke room Gowes Bareng';
+      return _roomName != null
+          ? 'Menyiarkan audio musik ke $roomPart'
+          : 'Menyiarkan audio musik ke room Gowes Bareng';
     }
 
     if (_isRideActive) {
-      final ridePart = _formatRideText(
-        speedKmh: _speedKmh,
-        distanceKm: _distanceKm,
-        elapsed: _elapsed,
-        isPaused: _isRidePaused,
-      );
-      return _isMusicPlaying ? '$ridePart • $musicPart' : ridePart;
+      final parts = <String>[
+        _formatRideText(
+          speedKmh: _speedKmh,
+          distanceKm: _distanceKm,
+          elapsed: _elapsed,
+          isPaused: _isRidePaused,
+        ),
+      ];
+      if (_isInRoom) parts.add(roomPart);
+      if (_isMusicPlaying) parts.add(musicPart);
+      return parts.join(' • ');
     }
 
-    return '$musicPart • Berjalan di background';
+    if (_isInRoom) {
+      return _isMusicPlaying
+          ? '$roomPart • $musicPart'
+          : '$roomPart • Standby di background';
+    }
+
+    if (_isMusicPlaying) {
+      return '$musicPart • Berjalan di background';
+    }
+
+    return 'Aplikasi standby di background • Ketuk untuk membuka';
+  }
+
+  String _formatRoomLabel() {
+    final base = _roomName != null ? 'Room $_roomName' : 'Gowes Bareng';
+    if (_roomParticipantCount > 0) {
+      return '$base ($_roomParticipantCount)';
+    }
+    return base;
   }
 
   Future<void> _setWakelock(bool enabled) async {

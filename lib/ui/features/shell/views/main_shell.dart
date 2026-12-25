@@ -22,7 +22,7 @@ class MainShell extends StatefulWidget {
   State<MainShell> createState() => _MainShellState();
 }
 
-class _MainShellState extends State<MainShell> {
+class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   final RideForegroundService _foregroundService = RideForegroundService();
   late final RideViewModel _viewModel = RideViewModel(
     foregroundService: _foregroundService,
@@ -39,6 +39,7 @@ class _MainShellState extends State<MainShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _groupRideViewModel.addListener(_syncAudioDucking);
     _groupRideViewModel.onMusicSyncReceived = (command, _) {
       // Hindari memutar musik lokal bersamaan dengan siaran LiveKit Track.
@@ -148,7 +149,18 @@ class _MainShellState extends State<MainShell> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      unawaited(_foregroundService.setAppInBackground(true));
+    } else if (state == AppLifecycleState.resumed) {
+      unawaited(_foregroundService.setAppInBackground(false));
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _groupLocationTimer?.cancel();
     _groupRideViewModel.removeListener(_syncAudioDucking);
     _groupRideViewModel.onMusicSyncReceived = null;
