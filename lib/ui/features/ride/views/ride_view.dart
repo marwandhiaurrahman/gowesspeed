@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
@@ -47,7 +49,7 @@ class _RideViewState extends State<RideView> {
     final t = widget.viewModel.telemetry;
     final pos = t.currentPosition;
     if (_followRider &&
-        t.status == RideStatus.recording &&
+        (t.status == RideStatus.recording || t.status == RideStatus.idle) &&
         pos != null &&
         pos != _lastMovedPosition) {
       _lastMovedPosition = pos;
@@ -59,11 +61,20 @@ class _RideViewState extends State<RideView> {
   }
 
   void _recenter() {
-    final target = widget.viewModel.telemetry.currentPosition ?? _defaultCenter;
+    final target = widget.viewModel.telemetry.currentPosition;
     setState(() {
       _followRider = true;
     });
-    _mapController.move(target, 15.5);
+    if (target != null) {
+      _mapController.move(target, 15.5);
+    }
+    if (widget.viewModel.isHardwareMode) {
+      unawaited(
+        widget.viewModel.locateCurrentPosition(
+          requestPermissionIfNeeded: true,
+        ),
+      );
+    }
   }
 
   void _toggleMapStyle() {
@@ -96,6 +107,8 @@ class _RideViewState extends State<RideView> {
                 routePoints: t.routePoints,
                 currentPosition: currentPos,
                 isDarkMap: _isDarkMap,
+                showCurrentMarker:
+                    t.currentPosition != null || !widget.viewModel.isHardwareMode,
                 onUserDrag: () {
                   if (_followRider) {
                     setState(() {
@@ -123,8 +136,15 @@ class _RideViewState extends State<RideView> {
                           icon: Icons.gps_fixed_rounded,
                           label: t.status == RideStatus.recording
                               ? 'GPS Aktif'
-                              : 'GPS Siap',
-                          color: AppTheme.successGreen,
+                              : (!widget.viewModel.isHardwareMode ||
+                                      t.currentPosition != null)
+                              ? 'GPS Siap'
+                              : 'Mencari GPS...',
+                          color: (t.status == RideStatus.recording ||
+                                  !widget.viewModel.isHardwareMode ||
+                                  t.currentPosition != null)
+                              ? AppTheme.successGreen
+                              : AppTheme.warningAmber,
                         ),
                         InkWell(
                           onTap: widget.onOpenSensors,

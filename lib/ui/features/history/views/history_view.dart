@@ -79,15 +79,94 @@ class HistoryView extends StatelessWidget {
                   style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(height: 10),
-                for (final session in sessions) ...[
-                  _SessionCard(session: session),
-                  const SizedBox(height: 12),
-                ],
+                if (sessions.isEmpty)
+                  const _EmptyHistoryCard()
+                else
+                  for (final session in sessions) ...[
+                    _SessionCard(
+                      session: session,
+                      onDelete: () => _confirmDelete(context, session),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
               ],
             ),
           ),
         );
       },
+    );
+  }
+
+  Future<void> _confirmDelete(BuildContext context, RideSession session) async {
+    final shouldDelete = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Hapus Sesi Gowes?'),
+        content: Text(
+          'Sesi "${session.title}" (${session.distanceKm.toStringAsFixed(1)} km) akan dihapus permanen.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            style: FilledButton.styleFrom(
+              backgroundColor: AppTheme.primaryOrange,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Hapus'),
+          ),
+        ],
+      ),
+    );
+    if (shouldDelete == true) {
+      await viewModel.deleteSession(session.id);
+    }
+  }
+}
+
+class _EmptyHistoryCard extends StatelessWidget {
+  const _EmptyHistoryCard();
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: AppTheme.border),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
+        child: Column(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: AppTheme.primaryOrange.withValues(alpha: 0.12),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(
+                Icons.directions_bike_rounded,
+                color: AppTheme.primaryOrange,
+                size: 28,
+              ),
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'Belum Ada Riwayat Gowes',
+              style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Mulai sesi baru dari tab Gowes. Setelah selesai, data akan tersimpan otomatis di perangkat ini.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -221,9 +300,10 @@ class _WeeklyBarChartCard extends StatelessWidget {
 }
 
 class _SessionCard extends StatelessWidget {
-  const _SessionCard({required this.session});
+  const _SessionCard({required this.session, required this.onDelete});
 
   final RideSession session;
+  final VoidCallback onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -277,6 +357,14 @@ class _SessionCard extends StatelessWidget {
                     fontWeight: FontWeight.w800,
                     color: AppTheme.primaryOrange,
                   ),
+                ),
+                const SizedBox(width: 4),
+                IconButton(
+                  tooltip: 'Hapus sesi',
+                  onPressed: onDelete,
+                  icon: const Icon(Icons.delete_outline_rounded, size: 20),
+                  color: AppTheme.textSecondary,
+                  visualDensity: VisualDensity.compact,
                 ),
               ],
             ),

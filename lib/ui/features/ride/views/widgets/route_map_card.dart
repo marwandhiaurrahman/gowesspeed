@@ -11,6 +11,7 @@ class LiveRideMap extends StatelessWidget {
     required this.routePoints,
     required this.currentPosition,
     required this.isDarkMap,
+    this.showCurrentMarker = true,
     this.onUserDrag,
   });
 
@@ -18,6 +19,7 @@ class LiveRideMap extends StatelessWidget {
   final List<LatLng> routePoints;
   final LatLng currentPosition;
   final bool isDarkMap;
+  final bool showCurrentMarker;
   final VoidCallback? onUserDrag;
 
   /// Dark mode inversion matrix for OpenStreetMap raster tiles.
@@ -82,33 +84,34 @@ class LiveRideMap extends StatelessWidget {
                   ),
                 ),
               ),
-            Marker(
-              point: currentPosition,
-              width: 34,
-              height: 34,
-              child: Container(
-                decoration: BoxDecoration(
-                  color: const Color(0xFF3B82F6).withValues(alpha: 0.28),
-                  shape: BoxShape.circle,
-                ),
-                alignment: Alignment.center,
+            if (showCurrentMarker)
+              Marker(
+                point: currentPosition,
+                width: 34,
+                height: 34,
                 child: Container(
-                  width: 18,
-                  height: 18,
                   decoration: BoxDecoration(
-                    color: const Color(0xFF2563EB),
+                    color: const Color(0xFF3B82F6).withValues(alpha: 0.28),
                     shape: BoxShape.circle,
-                    border: Border.all(color: Colors.white, width: 3),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.35),
-                        blurRadius: 6,
-                      ),
-                    ],
+                  ),
+                  alignment: Alignment.center,
+                  child: Container(
+                    width: 18,
+                    height: 18,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF2563EB),
+                      shape: BoxShape.circle,
+                      border: Border.all(color: Colors.white, width: 3),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.35),
+                          blurRadius: 6,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
-            ),
           ],
         ),
       ],

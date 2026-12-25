@@ -4,9 +4,62 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:latlong2/latlong.dart';
 
+import '../../../../data/repositories/ride_session_repository.dart';
+import '../../../../data/services/ble_csc_service.dart';
+import '../../../../data/services/csc_parser.dart';
+import '../../../../data/services/gps_tracking_service.dart';
+import '../../../../data/services/permission_service.dart';
+import '../../../../data/services/ride_foreground_service.dart';
 import '../../../../domain/models/ride_models.dart';
 
+enum ScanStartResult {
+  started,
+  permissionDenied,
+  bluetoothDisabled,
+  alreadyScanning,
+}
+
 class RideViewModel extends ChangeNotifier {
+  RideViewModel({
+    this._permissionService = const PermissionService(),
+    RideForegroundService? foregroundService,
+    BleCscService? bleCscService,
+    GpsTrackingService? gpsTrackingService,
+    RideSessionRepository? sessionRepository,
+  }) : _foregroundService = foregroundService ?? RideForegroundService(),
+       _bleCscService = bleCscService ?? BleCscService(),
+       _gpsTrackingService = gpsTrackingService ?? GpsTrackingService(),
+       _sessionRepository = sessionRepository ?? RideSessionRepository() {
+    if (isHardwareMode) {
+      _sensors = const [];
+      _sessions = const [];
+      _telemetry = const RideTelemetry(status: RideStatus.idle);
+      _initHardwareListeners();
+      unawaited(loadSessions());
+      unawaited(locateCurrentPosition());
+    }
+  }
+
+  final PermissionService _permissionService;
+  final RideForegroundService _foregroundService;
+  final BleCscService _bleCscService;
+  final GpsTrackingService _gpsTrackingService;
+  final RideSessionRepository _sessionRepository;
+
+  bool get isHardwareMode =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  StreamSubscription<List<SensorDevice>>? _bleScanSub;
+  StreamSubscription<CscMetrics>? _bleMetricsSub;
+  StreamSubscription<String?>? _bleConnectedSub;
+  StreamSubscription<GpsTrackPoint>? _gpsTrackSub;
+
+  double _latestBleSpeedKmh = 0;
+  int _latestBleCadenceRpm = 0;
+  bool _hasBleWheelData = false;
+  double _latestGpsSpeedKmh = 0;
+  double _elevationGainAccumulatorM = 0;
+
   static const List<LatLng> _demoLoopWaypoints = [
     LatLng(-6.2186, 106.8025),
     LatLng(-6.2155, 106.8048),
@@ -38,6 +91,16 @@ class RideViewModel extends ChangeNotifier {
 
   bool _isScanning = false;
   bool get isScanning => _isScanning;
+
+  AppPermissionStatus _permissionStatus =
+      const AppPermissionStatus.unsupported();
+  AppPermissionStatus get permissionStatus => _permissionStatus;
+
+  bool _isRequestingPermissions = false;
+  bool get isRequestingPermissions => _isRequestingPermissions;
+
+  bool _hasCheckedPermissions = false;
+  bool get hasCheckedPermissions => _hasCheckedPermissions;
 
   double _speedSum = 0;
   int _cadenceSum = 0;
@@ -114,6 +177,117 @@ class RideViewModel extends ChangeNotifier {
     return null;
   }
 
+  void _initHardwareListeners() {
+    _bleScanSub = _bleCscService.discoveredSensors.listen((devices) {
+      _sensors = devices;
+      notifyListeners();
+    });
+
+    _bleConnectedSub = _bleCscService.connectedDeviceIdStream.listen((id) {
+      _sensors = _sensors
+          .map((sensor) => sensor.copyWith(isConnected: sensor.id == id))
+          .toList();
+      if (id == null) {
+        _latestBleSpeedKmh = 0;
+        _latestBleCadenceRpm = 0;
+        _hasBleWheelData = false;
+      }
+      notifyListeners();
+    });
+
+    _bleMetricsSub = _bleCscService.metricsStream.listen((metrics) {
+      _latestBleSpeedKmh = metrics.speedKmh;
+      _latestBleCadenceRpm = metrics.cadenceRpm;
+      if (metrics.hasWheelData) {
+        _hasBleWheelData = true;
+      }
+      if (_telemetry.status == RideStatus.recording &&
+          metrics.wheelDistanceDeltaM > 0) {
+        final nextDistanceKm =
+            _telemetry.distanceKm + (metrics.wheelDistanceDeltaM / 1000.0);
+        _telemetry = _copyTelemetry(
+          speedKmh: _activeSpeedKmh(),
+          cadenceRpm: _latestBleCadenceRpm,
+          distanceKm: nextDistanceKm,
+        );
+        notifyListeners();
+      }
+    });
+
+    _gpsTrackSub = _gpsTrackingService.trackStream.listen((point) {
+      _latestGpsSpeedKmh = point.speedKmh;
+      if (_telemetry.status == RideStatus.idle) {
+        _telemetry = _copyTelemetry(currentPosition: point.position);
+        notifyListeners();
+        return;
+      }
+      if (_telemetry.status != RideStatus.recording) return;
+
+      final nextRoutePoints = [..._telemetry.routePoints, point.position];
+      if (nextRoutePoints.length > 500) {
+        nextRoutePoints.removeAt(0);
+      }
+
+      // Gunakan jarak GPS jika tidak ada sensor roda BLE yang terhubung.
+      final distanceDeltaKm = _hasBleWheelData
+          ? 0.0
+          : (point.distanceDeltaM / 1000.0);
+      _elevationGainAccumulatorM += point.elevationGainDeltaM;
+
+      _telemetry = _copyTelemetry(
+        speedKmh: _activeSpeedKmh(),
+        distanceKm: _telemetry.distanceKm + distanceDeltaKm,
+        elevationGainM: _elevationGainAccumulatorM.round(),
+        gradePercent: point.gradePercent,
+        routePoints: nextRoutePoints,
+        currentPosition: point.position,
+      );
+      notifyListeners();
+    });
+  }
+
+  double _activeSpeedKmh() {
+    if (_hasBleWheelData && hasConnectedSensor) {
+      return _latestBleSpeedKmh;
+    }
+    return _latestGpsSpeedKmh;
+  }
+
+  Future<void> locateCurrentPosition({
+    bool requestPermissionIfNeeded = false,
+  }) async {
+    if (!isHardwareMode || _telemetry.status != RideStatus.idle) return;
+
+    var status = await _permissionService.checkStatus();
+    _permissionStatus = status;
+    _hasCheckedPermissions = true;
+
+    if (!status.locationGranted) {
+      if (!requestPermissionIfNeeded) {
+        notifyListeners();
+        return;
+      }
+      status = await requestPermissions();
+      if (!status.locationGranted) {
+        return;
+      }
+    }
+
+    final lastKnown = await _gpsTrackingService.getLastKnownPosition();
+    if (lastKnown != null &&
+        _telemetry.status == RideStatus.idle &&
+        _telemetry.currentPosition == null) {
+      _telemetry = _copyTelemetry(currentPosition: lastKnown);
+      notifyListeners();
+    }
+
+    final current = await _gpsTrackingService.getCurrentPosition();
+    if (current != null && _telemetry.status == RideStatus.idle) {
+      _telemetry = _copyTelemetry(currentPosition: current);
+      notifyListeners();
+    }
+  }
+
   void startRide() {
     if (_telemetry.status == RideStatus.recording) return;
 
@@ -123,12 +297,19 @@ class RideViewModel extends ChangeNotifier {
       _sampleCount = 0;
       _routeSegmentIndex = 0;
       _routeSegmentT = 0.0;
-      final startPoint = _demoLoopWaypoints.first;
+      _elevationGainAccumulatorM = 0;
+      _latestGpsSpeedKmh = 0;
+
+      final startPoint = isHardwareMode
+          ? _telemetry.currentPosition
+          : _demoLoopWaypoints.first;
       _telemetry = RideTelemetry(
         status: RideStatus.recording,
         speedHistory: const [0],
         cadenceHistory: const [0],
-        routePoints: [startPoint],
+        routePoints: isHardwareMode
+            ? (startPoint != null ? [startPoint] : const [])
+            : [startPoint!],
         currentPosition: startPoint,
       );
     } else {
@@ -136,28 +317,82 @@ class RideViewModel extends ChangeNotifier {
     }
 
     _timer?.cancel();
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tickDemo());
+    if (isHardwareMode) {
+      unawaited(_gpsTrackingService.startTracking());
+      _timer = Timer.periodic(
+        const Duration(seconds: 1),
+        (_) => _tickHardware(),
+      );
+    } else {
+      _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tickDemo());
+    }
+
+    unawaited(
+      _foregroundService.startTracking(
+        speedKmh: _telemetry.speedKmh,
+        distanceKm: _telemetry.distanceKm,
+        elapsed: _telemetry.elapsed,
+      ),
+    );
     notifyListeners();
   }
 
   void pauseRide() {
     if (_telemetry.status != RideStatus.recording) return;
     _timer?.cancel();
+    if (isHardwareMode) {
+      unawaited(_gpsTrackingService.stopTracking());
+    }
     _telemetry = _copyTelemetry(
       status: RideStatus.paused,
       speedKmh: 0,
       cadenceRpm: 0,
     );
+    unawaited(
+      _foregroundService.updateNotification(
+        speedKmh: 0,
+        distanceKm: _telemetry.distanceKm,
+        elapsed: _telemetry.elapsed,
+        isPaused: true,
+        force: true,
+      ),
+    );
     notifyListeners();
+  }
+
+  Future<void> loadSessions() async {
+    if (!_sessionRepository.isSupported) return;
+    try {
+      final loaded = await _sessionRepository.loadSessions();
+      _sessions = loaded;
+      notifyListeners();
+    } catch (_) {
+      // Abaikan kegagalan baca database agar UI tetap responsif.
+    }
+  }
+
+  Future<void> deleteSession(String id) async {
+    _sessions = _sessions.where((session) => session.id != id).toList();
+    notifyListeners();
+    if (_sessionRepository.isSupported) {
+      await _sessionRepository.deleteSession(id);
+    }
   }
 
   void stopAndSaveRide() {
     _timer?.cancel();
+    if (isHardwareMode) {
+      unawaited(_gpsTrackingService.stopTracking());
+    }
+    unawaited(_foregroundService.stopTracking());
     if (_telemetry.elapsed.inSeconds > 0 && _telemetry.distanceKm > 0) {
+      final now = DateTime.now();
+      final hour = now.hour.toString().padLeft(2, '0');
+      final minute = now.minute.toString().padLeft(2, '0');
       final newSession = RideSession(
-        id: 'ride-${DateTime.now().millisecondsSinceEpoch}',
+        id: 'ride-${now.millisecondsSinceEpoch}',
         title: 'Sesi Gowes Baru',
-        dateLabel: 'Baru saja',
+        dateLabel: '${now.day}/${now.month}/${now.year} • $hour:$minute',
         distanceKm: _telemetry.distanceKm,
         duration: _telemetry.elapsed,
         avgSpeedKmh: _telemetry.avgSpeedKmh,
@@ -165,6 +400,7 @@ class RideViewModel extends ChangeNotifier {
         elevationGainM: _telemetry.elevationGainM,
       );
       _sessions = [newSession, ..._sessions];
+      unawaited(_sessionRepository.saveSession(newSession));
     }
 
     _speedSum = 0;
@@ -172,17 +408,35 @@ class RideViewModel extends ChangeNotifier {
     _sampleCount = 0;
     _routeSegmentIndex = 0;
     _routeSegmentT = 0.0;
-    _telemetry = RideTelemetry(
-      status: RideStatus.idle,
-      speedHistory: const [0, 12, 18, 22, 25, 24, 27, 29, 28, 26],
-      cadenceHistory: const [0, 62, 74, 80, 84, 82, 88, 90, 87, 85],
-      routePoints: _demoLoopWaypoints.sublist(0, 5),
-      currentPosition: _demoLoopWaypoints[4],
-    );
+    _telemetry = isHardwareMode
+        ? RideTelemetry(
+            status: RideStatus.idle,
+            currentPosition: _telemetry.currentPosition,
+          )
+        : RideTelemetry(
+            status: RideStatus.idle,
+            speedHistory: const [0, 12, 18, 22, 25, 24, 27, 29, 28, 26],
+            cadenceHistory: const [0, 62, 74, 80, 84, 82, 88, 90, 87, 85],
+            routePoints: _demoLoopWaypoints.sublist(0, 5),
+            currentPosition: _demoLoopWaypoints[4],
+          );
+    if (isHardwareMode) {
+      unawaited(locateCurrentPosition());
+    }
     notifyListeners();
   }
 
   void toggleSensorConnection(String id) {
+    if (isHardwareMode) {
+      final isAlreadyConnected = _bleCscService.connectedDeviceId == id;
+      if (isAlreadyConnected) {
+        unawaited(_bleCscService.disconnect());
+      } else {
+        unawaited(_bleCscService.connect(id));
+      }
+      return;
+    }
+
     _sensors = _sensors
         .map(
           (sensor) => sensor.id == id
@@ -193,18 +447,131 @@ class RideViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  void triggerScan() {
-    if (_isScanning) return;
+  Future<void> refreshPermissions() async {
+    _permissionStatus = await _permissionService.checkStatus();
+    _hasCheckedPermissions = true;
+    notifyListeners();
+    if (_permissionStatus.locationGranted &&
+        _telemetry.status == RideStatus.idle) {
+      unawaited(locateCurrentPosition());
+    }
+  }
+
+  Future<AppPermissionStatus> requestPermissions() async {
+    if (_isRequestingPermissions) return _permissionStatus;
+    _isRequestingPermissions = true;
+    notifyListeners();
+    try {
+      _permissionStatus = await _permissionService.requestTrackingPermissions();
+      _hasCheckedPermissions = true;
+      return _permissionStatus;
+    } finally {
+      _isRequestingPermissions = false;
+      notifyListeners();
+      if (_permissionStatus.locationGranted &&
+          _telemetry.status == RideStatus.idle) {
+        unawaited(locateCurrentPosition());
+      }
+    }
+  }
+
+  Future<void> openPermissionSettings() async {
+    await _permissionService.openAppSettingsPage();
+  }
+
+  Future<bool> turnOnBluetooth() async {
+    return _bleCscService.turnOnBluetooth();
+  }
+
+  Future<ScanStartResult> triggerScan() async {
+    if (_isScanning) return ScanStartResult.alreadyScanning;
+
+    final status = await _permissionService.checkStatus();
+    _permissionStatus = status;
+    _hasCheckedPermissions = true;
+    if (!status.hasCoreTrackingPermissions) {
+      final updated = await requestPermissions();
+      if (!updated.hasCoreTrackingPermissions) {
+        return ScanStartResult.permissionDenied;
+      }
+    }
+
+    if (isHardwareMode) {
+      final btEnabled = await _bleCscService.isBluetoothEnabled();
+      if (!btEnabled) {
+        return ScanStartResult.bluetoothDisabled;
+      }
+    }
+
     _isScanning = true;
     notifyListeners();
+    if (isHardwareMode) {
+      try {
+        await _bleCscService.startScan(timeout: const Duration(seconds: 8));
+      } catch (_) {
+        // Biarkan UI keluar dari status scanning bila adapter Bluetooth mati.
+      }
+      Future<void>.delayed(const Duration(seconds: 8), () {
+        _isScanning = false;
+        notifyListeners();
+      });
+      return ScanStartResult.started;
+    }
+
     Future<void>.delayed(const Duration(seconds: 2), () {
       _isScanning = false;
       notifyListeners();
     });
+    return ScanStartResult.started;
   }
 
   void updateWheelCircumference(int mm) {
     _wheelCircumferenceMm = mm;
+    _bleCscService.updateWheelCircumference(mm);
+    notifyListeners();
+  }
+
+  void _tickHardware() {
+    final nextElapsed = _telemetry.elapsed + const Duration(seconds: 1);
+    final currentSpeed = _activeSpeedKmh();
+    final currentCadence = hasConnectedSensor ? _latestBleCadenceRpm : 0;
+
+    _sampleCount++;
+    _speedSum += currentSpeed;
+    _cadenceSum += currentCadence;
+
+    final maxSpeed = max(_telemetry.maxSpeedKmh, currentSpeed);
+    final nextSpeedHistory = [..._telemetry.speedHistory, currentSpeed];
+    if (nextSpeedHistory.length > 24) {
+      nextSpeedHistory.removeAt(0);
+    }
+
+    final nextCadenceHistory = [
+      ..._telemetry.cadenceHistory,
+      currentCadence.toDouble(),
+    ];
+    if (nextCadenceHistory.length > 24) {
+      nextCadenceHistory.removeAt(0);
+    }
+
+    _telemetry = _copyTelemetry(
+      status: RideStatus.recording,
+      elapsed: nextElapsed,
+      speedKmh: currentSpeed,
+      avgSpeedKmh: _speedSum / _sampleCount,
+      maxSpeedKmh: maxSpeed,
+      cadenceRpm: currentCadence,
+      avgCadenceRpm: (_cadenceSum / _sampleCount).round(),
+      speedHistory: nextSpeedHistory,
+      cadenceHistory: nextCadenceHistory,
+    );
+    unawaited(
+      _foregroundService.updateNotification(
+        speedKmh: currentSpeed,
+        distanceKm: _telemetry.distanceKm,
+        elapsed: nextElapsed,
+      ),
+    );
     notifyListeners();
   }
 
@@ -263,6 +630,13 @@ class RideViewModel extends ChangeNotifier {
       routePoints: nextRoutePoints,
       currentPosition: nextPosition,
     );
+    unawaited(
+      _foregroundService.updateNotification(
+        speedKmh: simulatedSpeed,
+        distanceKm: _telemetry.distanceKm,
+        elapsed: nextElapsed,
+      ),
+    );
     notifyListeners();
   }
 
@@ -283,30 +657,49 @@ class RideViewModel extends ChangeNotifier {
 
   RideTelemetry _copyTelemetry({
     RideStatus? status,
+    Duration? elapsed,
     double? speedKmh,
+    double? avgSpeedKmh,
+    double? maxSpeedKmh,
     int? cadenceRpm,
+    int? avgCadenceRpm,
+    double? distanceKm,
+    int? elevationGainM,
+    double? gradePercent,
+    List<double>? speedHistory,
+    List<double>? cadenceHistory,
+    List<LatLng>? routePoints,
+    LatLng? currentPosition,
   }) {
     return RideTelemetry(
       status: status ?? _telemetry.status,
-      elapsed: _telemetry.elapsed,
+      elapsed: elapsed ?? _telemetry.elapsed,
       speedKmh: speedKmh ?? _telemetry.speedKmh,
-      avgSpeedKmh: _telemetry.avgSpeedKmh,
-      maxSpeedKmh: _telemetry.maxSpeedKmh,
+      avgSpeedKmh: avgSpeedKmh ?? _telemetry.avgSpeedKmh,
+      maxSpeedKmh: maxSpeedKmh ?? _telemetry.maxSpeedKmh,
       cadenceRpm: cadenceRpm ?? _telemetry.cadenceRpm,
-      avgCadenceRpm: _telemetry.avgCadenceRpm,
-      distanceKm: _telemetry.distanceKm,
-      elevationGainM: _telemetry.elevationGainM,
-      gradePercent: _telemetry.gradePercent,
-      speedHistory: _telemetry.speedHistory,
-      cadenceHistory: _telemetry.cadenceHistory,
-      routePoints: _telemetry.routePoints,
-      currentPosition: _telemetry.currentPosition,
+      avgCadenceRpm: avgCadenceRpm ?? _telemetry.avgCadenceRpm,
+      distanceKm: distanceKm ?? _telemetry.distanceKm,
+      elevationGainM: elevationGainM ?? _telemetry.elevationGainM,
+      gradePercent: gradePercent ?? _telemetry.gradePercent,
+      speedHistory: speedHistory ?? _telemetry.speedHistory,
+      cadenceHistory: cadenceHistory ?? _telemetry.cadenceHistory,
+      routePoints: routePoints ?? _telemetry.routePoints,
+      currentPosition: currentPosition ?? _telemetry.currentPosition,
     );
   }
 
   @override
   void dispose() {
     _timer?.cancel();
+    unawaited(_bleScanSub?.cancel());
+    unawaited(_bleMetricsSub?.cancel());
+    unawaited(_bleConnectedSub?.cancel());
+    unawaited(_gpsTrackSub?.cancel());
+    unawaited(_bleCscService.dispose());
+    unawaited(_gpsTrackingService.dispose());
+    unawaited(_sessionRepository.close());
+    unawaited(_foregroundService.stopTracking());
     super.dispose();
   }
 }
