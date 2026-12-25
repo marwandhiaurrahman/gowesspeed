@@ -4,6 +4,18 @@ enum RideStatus { idle, recording, paused }
 
 enum SensorType { speed, cadence, speedAndCadence, heartRate, smartwatch }
 
+enum CscSensorMode {
+  auto,
+  cadence,
+  speed;
+
+  String get label => switch (this) {
+    CscSensorMode.auto => 'Otomatis',
+    CscSensorMode.cadence => 'Cadence',
+    CscSensorMode.speed => 'Speed',
+  };
+}
+
 class GattCharacteristicInfo {
   const GattCharacteristicInfo({
     required this.uuid,

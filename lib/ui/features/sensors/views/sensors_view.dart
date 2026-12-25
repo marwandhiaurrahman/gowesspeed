@@ -180,83 +180,589 @@ class _SensorsViewState extends State<SensorsView> with WidgetsBindingObserver {
                   onRefresh: () => viewModel.refreshPermissions(),
                 ),
                 const SizedBox(height: 16),
-                if (viewModel.sensors.isEmpty) ...[
-                  _EmptySensorsCard(
-                    isScanning: viewModel.isScanning,
-                    onScan: _handleScanPressed,
-                  ),
-                  const SizedBox(height: 12),
-                ] else
-                  for (final sensor in viewModel.sensors) ...[
-                    _SensorCard(
-                      sensor: sensor,
-                      onToggle: () =>
-                          viewModel.toggleSensorConnection(sensor.id),
-                    ),
-                    const SizedBox(height: 12),
-                  ],
+                _BikeSensorCard(
+                  viewModel: viewModel,
+                  wheelPresets: SensorsView._wheelPresets,
+                  onScan: _handleScanPressed,
+                ),
                 const SizedBox(height: 16),
                 _SmartwatchSection(
                   viewModel: viewModel,
                   onScan: _handleWatchScanPressed,
                 ),
-                const SizedBox(height: 16),
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Row(
-                          children: [
-                            Icon(
-                              Icons.tire_repair_rounded,
-                              color: AppTheme.primaryOrange,
-                            ),
-                            SizedBox(width: 8),
-                            Text(
-                              'Ukuran Keliling Roda',
-                              style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ],
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _BikeSensorCard extends StatelessWidget {
+  const _BikeSensorCard({
+    required this.viewModel,
+    required this.wheelPresets,
+    required this.onScan,
+  });
+
+  final RideViewModel viewModel;
+  final List<(String, int)> wheelPresets;
+  final VoidCallback onScan;
+
+  @override
+  Widget build(BuildContext context) {
+    final connected = viewModel.primaryConnectedSensor;
+    final hasConnected = connected != null;
+    final telemetry = viewModel.telemetry;
+    final mode = viewModel.cscSensorMode;
+    final effectiveMode = viewModel.effectiveCscMode;
+    final showWheelSize = mode != CscSensorMode.cadence;
+
+    return Card(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(
+          color: hasConnected
+              ? AppTheme.cadenceCyan.withValues(alpha: 0.55)
+              : AppTheme.border,
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Header
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AppTheme.primaryOrange.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: const Icon(
+                    Icons.speed_rounded,
+                    color: AppTheme.primaryOrange,
+                    size: 22,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Speed & Cadence',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w800,
                         ),
-                        const SizedBox(height: 6),
-                        const Text(
-                          'Digunakan untuk menghitung kecepatan akurat dari putaran magnet/sensor roda.',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: AppTheme.textSecondary,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        hasConnected
+                            ? '${connected.name} • Terhubung'
+                            : 'Sensor Sepeda BLE (CSC 0x1816)',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: hasConnected
+                              ? AppTheme.cadenceCyan
+                              : AppTheme.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                if (hasConnected)
+                  OutlinedButton(
+                    onPressed: () =>
+                        viewModel.toggleSensorConnection(connected.id),
+                    style: OutlinedButton.styleFrom(
+                      side: const BorderSide(color: AppTheme.cadenceCyan),
+                      foregroundColor: AppTheme.cadenceCyan,
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                    ),
+                    child: const Text('Putus'),
+                  )
+                else
+                  FilledButton.tonalIcon(
+                    onPressed: viewModel.isScanning ? null : onScan,
+                    icon: viewModel.isScanning
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(
+                            Icons.bluetooth_searching_rounded,
+                            size: 16,
                           ),
+                    label: Text(viewModel.isScanning ? 'Mencari...' : 'Scan'),
+                  ),
+              ],
+            ),
+
+            // Sensor mode selector (Otomatis / Cadence / Speed)
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                const Text(
+                  'Mode Sensor',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: AppTheme.textSecondary,
+                  ),
+                ),
+                const Spacer(),
+                if (mode == CscSensorMode.auto &&
+                    effectiveMode != CscSensorMode.auto)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color:
+                          (effectiveMode == CscSensorMode.cadence
+                                  ? AppTheme.cadenceCyan
+                                  : AppTheme.primaryOrange)
+                              .withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      'Terdeteksi: ${effectiveMode.label}',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: effectiveMode == CscSensorMode.cadence
+                            ? AppTheme.cadenceCyan
+                            : AppTheme.primaryOrange,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: SegmentedButton<CscSensorMode>(
+                segments: const [
+                  ButtonSegment(
+                    value: CscSensorMode.auto,
+                    label: Text('Otomatis'),
+                    icon: Icon(Icons.auto_awesome_rounded, size: 15),
+                  ),
+                  ButtonSegment(
+                    value: CscSensorMode.cadence,
+                    label: Text('Cadence'),
+                    icon: Icon(Icons.rotate_right_rounded, size: 15),
+                  ),
+                  ButtonSegment(
+                    value: CscSensorMode.speed,
+                    label: Text('Speed'),
+                    icon: Icon(Icons.speed_rounded, size: 15),
+                  ),
+                ],
+                selected: {mode},
+                onSelectionChanged: (selection) {
+                  if (selection.isNotEmpty) {
+                    viewModel.setCscSensorMode(selection.first);
+                  }
+                },
+                showSelectedIcon: false,
+                style: ButtonStyle(
+                  visualDensity: VisualDensity.compact,
+                  textStyle: const WidgetStatePropertyAll(
+                    TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                  ),
+                  backgroundColor: WidgetStateProperty.resolveWith((states) {
+                    if (states.contains(WidgetState.selected)) {
+                      return AppTheme.primaryOrange.withValues(alpha: 0.22);
+                    }
+                    return AppTheme.surfaceElevated;
+                  }),
+                  foregroundColor: WidgetStateProperty.resolveWith((states) {
+                    if (states.contains(WidgetState.selected)) {
+                      return Colors.white;
+                    }
+                    return AppTheme.textSecondary;
+                  }),
+                  side: WidgetStateProperty.resolveWith((states) {
+                    if (states.contains(WidgetState.selected)) {
+                      return const BorderSide(color: AppTheme.primaryOrange);
+                    }
+                    return const BorderSide(color: AppTheme.border);
+                  }),
+                ),
+              ),
+            ),
+
+            // Live Speed & Cadence tiles when connected
+            if (hasConnected) ...[
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: _WatchMetricTile(
+                      icon: Icons.rotate_right_rounded,
+                      iconColor: AppTheme.cadenceCyan,
+                      label: 'Cadence',
+                      value: '${telemetry.cadenceRpm}',
+                      unit: 'RPM',
+                      highlight: telemetry.cadenceRpm > 0,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _WatchMetricTile(
+                      icon: Icons.speed_rounded,
+                      iconColor: AppTheme.primaryOrange,
+                      label: 'Kecepatan',
+                      value: telemetry.speedKmh.toStringAsFixed(1),
+                      unit: 'km/j',
+                      highlight: telemetry.speedKmh > 0,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Putar pedal atau roda sebentar untuk melihat angka RPM/km/j secara langsung.',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: AppTheme.textSecondary,
+                ),
+              ),
+            ],
+
+            // Discovered sensors list or empty state
+            const SizedBox(height: 12),
+            if (viewModel.sensors.isEmpty)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 14,
+                ),
+                decoration: BoxDecoration(
+                  color: AppTheme.surfaceElevated,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AppTheme.border),
+                ),
+                child: Text(
+                  viewModel.isScanning
+                      ? 'Mencari sensor CSC (0x1816)...'
+                      : 'Putar roda atau pedal sebentar agar sensor bangun, lalu tekan Scan.',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: AppTheme.textSecondary,
+                  ),
+                ),
+              )
+            else
+              for (final sensor in viewModel.sensors) ...[
+                if (!sensor.isConnected)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppTheme.surfaceElevated,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: AppTheme.border),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.bluetooth_rounded,
+                          color: AppTheme.textSecondary,
+                          size: 20,
                         ),
-                        const SizedBox(height: 12),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            for (final preset in SensorsView._wheelPresets)
-                              ChoiceChip(
-                                label: Text('${preset.$1} • ${preset.$2} mm'),
-                                selected:
-                                    viewModel.wheelCircumferenceMm == preset.$2,
-                                onSelected: (_) => viewModel
-                                    .updateWheelCircumference(preset.$2),
-                                selectedColor: AppTheme.primaryOrange
-                                    .withValues(alpha: 0.25),
-                                side: BorderSide(
-                                  color:
-                                      viewModel.wheelCircumferenceMm ==
-                                          preset.$2
-                                      ? AppTheme.primaryOrange
-                                      : AppTheme.border,
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                sensor.name,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
                                 ),
                               ),
-                          ],
+                              Text(
+                                '${sensor.typeLabel} • ${sensor.rssi} dBm',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: AppTheme.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton(
+                          onPressed: () =>
+                              viewModel.toggleSensorConnection(sensor.id),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: AppTheme.primaryOrange,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
+                            ),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          child: const Text(
+                            'Hubungkan',
+                            style: TextStyle(fontSize: 13),
+                          ),
                         ),
                       ],
                     ),
+                  ),
+              ],
+
+            // Wheel circumference section merged inside the same card
+            if (showWheelSize) ...[
+              const Divider(color: AppTheme.border, height: 24),
+              const Row(
+                children: [
+                  Icon(
+                    Icons.tire_repair_rounded,
+                    color: AppTheme.primaryOrange,
+                    size: 18,
+                  ),
+                  SizedBox(width: 8),
+                  Text(
+                    'Ukuran Keliling Roda',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Hanya diperlukan jika sensor dipasang di hub roda (mode Speed).',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: AppTheme.textSecondary,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final preset in wheelPresets)
+                    ChoiceChip(
+                      label: Text('${preset.$1} • ${preset.$2} mm'),
+                      selected: viewModel.wheelCircumferenceMm == preset.$2,
+                      onSelected: (_) =>
+                          viewModel.updateWheelCircumference(preset.$2),
+                      selectedColor: AppTheme.primaryOrange.withValues(
+                        alpha: 0.22,
+                      ),
+                      backgroundColor: AppTheme.surfaceElevated,
+                      checkmarkColor: AppTheme.primaryOrange,
+                      labelStyle: TextStyle(
+                        fontSize: 12,
+                        fontWeight: viewModel.wheelCircumferenceMm == preset.$2
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                        color: viewModel.wheelCircumferenceMm == preset.$2
+                            ? Colors.white
+                            : AppTheme.textSecondary,
+                      ),
+                      side: BorderSide(
+                        color: viewModel.wheelCircumferenceMm == preset.$2
+                            ? AppTheme.primaryOrange
+                            : AppTheme.border,
+                      ),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                ],
+              ),
+            ] else ...[
+              const Divider(color: AppTheme.border, height: 24),
+              const Text(
+                'Mode Cadence aktif: RPM dibaca dari sensor crank, sedangkan kecepatan & jarak diambil otomatis dari GPS.',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: AppTheme.cadenceCyan,
+                  height: 1.35,
+                ),
+              ),
+            ],
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    '1 sensor dual-mode aktif sebagai Speed ATAU Cadence. Untuk keduanya sekaligus, pakai 2 unit sensor.',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: AppTheme.textSecondary,
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                TextButton.icon(
+                  onPressed: () => _showMountingGuideSheet(context),
+                  style: TextButton.styleFrom(
+                    foregroundColor: AppTheme.cadenceCyan,
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                  ),
+                  icon: const Icon(Icons.menu_book_rounded, size: 15),
+                  label: const Text(
+                    'Cara Pasang',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showMountingGuideSheet(BuildContext context) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppTheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) {
+        return SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: AppTheme.border,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.construction_rounded,
+                      color: AppTheme.primaryOrange,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'Panduan Pasang Sensor',
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.of(sheetContext).pop(),
+                      icon: const Icon(Icons.close_rounded),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(16),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      border: Border.all(color: AppTheme.border),
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Image.asset(
+                      'assets/images/sensor_mounting_guide.jpg',
+                      width: double.infinity,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                const _GuideStepCard(
+                  icon: Icons.speed_rounded,
+                  accent: AppTheme.primaryOrange,
+                  title: 'Mode SPEED • Hub Roda',
+                  bullets: [
+                    'Pasang sensor di bagian tengah hub roda (depan atau belakang) dengan karet elastis.',
+                    'Pastikan posisi rapat dan tidak menyentuh jari-jari atau rotor rem cakram.',
+                    'Pilih Ukuran Keliling Roda yang sesuai di aplikasi GowesSpeed.',
+                  ],
+                ),
+                const SizedBox(height: 10),
+                const _GuideStepCard(
+                  icon: Icons.rotate_right_rounded,
+                  accent: AppTheme.cadenceCyan,
+                  title: 'Mode CADENCE • Crank Arm Sisi Dalam',
+                  bullets: [
+                    'Pasang sensor di sisi dalam lengan pedal kiri (sisi tanpa rantai).',
+                    'Putar pedal 1 kali penuh untuk memastikan sensor tidak menyenggol rangka (chainstay).',
+                    'Di mode ini, kecepatan dan jarak otomatis diambil dari GPS.',
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: AppTheme.surfaceElevated,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: AppTheme.border),
+                  ),
+                  child: const Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        Icons.lightbulb_outline_rounded,
+                        color: AppTheme.warningAmber,
+                        size: 18,
+                      ),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Tips ganti mode: lepas lalu pasang kembali baterai CR2032 sampai warna LED berubah (umumnya hijau = Speed, merah = Cadence, cek manual merek sensor Anda).',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: AppTheme.textSecondary,
+                            height: 1.35,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
@@ -264,6 +770,80 @@ class _SensorsViewState extends State<SensorsView> with WidgetsBindingObserver {
           ),
         );
       },
+    );
+  }
+}
+
+class _GuideStepCard extends StatelessWidget {
+  const _GuideStepCard({
+    required this.icon,
+    required this.accent,
+    required this.title,
+    required this.bullets,
+  });
+
+  final IconData icon;
+  final Color accent;
+  final String title;
+  final List<String> bullets;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: accent.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, color: accent, size: 18),
+              const SizedBox(width: 8),
+              Text(
+                title,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w800,
+                  color: accent,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          for (final text in bullets)
+            Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '• ',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: accent,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  Expanded(
+                    child: Text(
+                      text,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppTheme.textPrimary,
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -497,69 +1077,6 @@ class _PermissionPill extends StatelessWidget {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _EmptySensorsCard extends StatelessWidget {
-  const _EmptySensorsCard({required this.isScanning, required this.onScan});
-
-  final bool isScanning;
-  final VoidCallback onScan;
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: const BorderSide(color: AppTheme.border),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-        child: Column(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: AppTheme.cadenceCyan.withValues(alpha: 0.12),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(
-                isScanning
-                    ? Icons.bluetooth_searching_rounded
-                    : Icons.bluetooth_disabled_rounded,
-                color: AppTheme.cadenceCyan,
-                size: 28,
-              ),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              isScanning
-                  ? 'Mencari Sensor CSC (0x1816)...'
-                  : 'Belum Ada Sensor Ditemukan',
-              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 4),
-            const Text(
-              'Pastikan Bluetooth aktif dan sensor sepeda sudah bangun (putar roda atau pedal sebentar), lalu tekan Scan.',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 12, color: AppTheme.textSecondary),
-            ),
-            const SizedBox(height: 14),
-            FilledButton.tonalIcon(
-              onPressed: isScanning ? null : onScan,
-              icon: isScanning
-                  ? const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.bluetooth_searching_rounded, size: 18),
-              label: Text(isScanning ? 'Memindai...' : 'Mulai Scan'),
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -1206,108 +1723,3 @@ class _WatchMetricTile extends StatelessWidget {
   }
 }
 
-class _SensorCard extends StatelessWidget {
-  const _SensorCard({required this.sensor, required this.onToggle});
-
-  final SensorDevice sensor;
-  final VoidCallback onToggle;
-
-  @override
-  Widget build(BuildContext context) {
-    final accent = sensor.isConnected
-        ? AppTheme.cadenceCyan
-        : AppTheme.textSecondary;
-
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: accent.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Icon(
-                sensor.isConnected
-                    ? Icons.bluetooth_connected_rounded
-                    : Icons.bluetooth_rounded,
-                color: accent,
-              ),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    sensor.name,
-                    style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    sensor.typeLabel,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: AppTheme.textSecondary,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      const Icon(
-                        Icons.battery_std_rounded,
-                        size: 14,
-                        color: AppTheme.textSecondary,
-                      ),
-                      const SizedBox(width: 3),
-                      Text(
-                        '${sensor.batteryPercent}%',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: AppTheme.textSecondary,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      const Icon(
-                        Icons.signal_cellular_alt_rounded,
-                        size: 14,
-                        color: AppTheme.textSecondary,
-                      ),
-                      const SizedBox(width: 3),
-                      Text(
-                        '${sensor.rssi} dBm',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: AppTheme.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            sensor.isConnected
-                ? OutlinedButton(
-                    onPressed: onToggle,
-                    style: OutlinedButton.styleFrom(
-                      side: const BorderSide(color: AppTheme.cadenceCyan),
-                      foregroundColor: AppTheme.cadenceCyan,
-                    ),
-                    child: const Text('Putus'),
-                  )
-                : FilledButton.tonal(
-                    onPressed: onToggle,
-                    child: const Text('Hubungkan'),
-                  ),
-          ],
-        ),
-      ),
-    );
-  }
-}

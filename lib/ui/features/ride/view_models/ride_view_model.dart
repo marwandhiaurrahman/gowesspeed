@@ -63,6 +63,22 @@ class RideViewModel extends ChangeNotifier {
   double _latestBleSpeedKmh = 0;
   int _latestBleCadenceRpm = 0;
   bool _hasBleWheelData = false;
+  bool _hasBleCrankData = false;
+  CscSensorMode _cscSensorMode = CscSensorMode.auto;
+  CscSensorMode get cscSensorMode => _cscSensorMode;
+
+  /// Mode efektif sensor saat ini (untuk tampilan & sumber kecepatan).
+  CscSensorMode get effectiveCscMode {
+    if (_cscSensorMode != CscSensorMode.auto) return _cscSensorMode;
+    if (_hasBleCrankData && !_hasBleWheelData) return CscSensorMode.cadence;
+    if (_hasBleWheelData && !_hasBleCrankData) return CscSensorMode.speed;
+    return CscSensorMode.auto;
+  }
+
+  void setCscSensorMode(CscSensorMode mode) {
+    _cscSensorMode = mode;
+    notifyListeners();
+  }
   int _latestHeartRateBpm = 0;
   int _heartRateSum = 0;
   int _heartRateSamples = 0;
@@ -220,6 +236,7 @@ class RideViewModel extends ChangeNotifier {
         _latestBleSpeedKmh = 0;
         _latestBleCadenceRpm = 0;
         _hasBleWheelData = false;
+        _hasBleCrankData = false;
         if (_telemetry.status == RideStatus.idle) {
           _telemetry = _copyTelemetry(speedKmh: 0, cadenceRpm: 0);
         }
@@ -232,6 +249,9 @@ class RideViewModel extends ChangeNotifier {
       _latestBleCadenceRpm = metrics.cadenceRpm;
       if (metrics.hasWheelData) {
         _hasBleWheelData = true;
+      }
+      if (metrics.hasCrankData) {
+        _hasBleCrankData = true;
       }
 
       if (_telemetry.status == RideStatus.idle) {
@@ -343,7 +363,11 @@ class RideViewModel extends ChangeNotifier {
   }
 
   double _activeSpeedKmh() {
-    if (_hasBleWheelData && hasConnectedSensor) {
+    final useWheelSpeed =
+        _hasBleWheelData &&
+        hasConnectedSensor &&
+        _cscSensorMode != CscSensorMode.cadence;
+    if (useWheelSpeed) {
       return _latestBleSpeedKmh;
     }
     return _latestGpsSpeedKmh;
