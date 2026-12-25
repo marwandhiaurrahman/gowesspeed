@@ -39,7 +39,10 @@ class LiveKitTokenService {
     final response = await http
         .post(
           uri,
-          headers: const {'Content-Type': 'application/json'},
+          headers: const {
+            'Content-Type': 'application/json',
+            'ngrok-skip-browser-warning': 'true',
+          },
           body: jsonEncode({
             'room': roomName.trim(),
             'name': displayName.trim(),

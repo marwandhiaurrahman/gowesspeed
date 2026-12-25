@@ -15,7 +15,8 @@ class GroupRideView extends StatefulWidget {
 
 class _GroupRideViewState extends State<GroupRideView> {
   final TextEditingController _serverUrlController = TextEditingController(
-    text: 'http://192.168.8.9/gowesspeed/server/livekit_token.php',
+    text:
+        'https://rational-dory-neatly.ngrok-free.app/gowesspeed/server/livekit_token.php',
   );
   final TextEditingController _roomController = TextEditingController(
     text: 'gowes-minggu',
