@@ -107,6 +107,7 @@ class _RideViewState extends State<RideView> {
                 routePoints: t.routePoints,
                 currentPosition: currentPos,
                 isDarkMap: _isDarkMap,
+                headingDeg: t.headingDeg,
                 showCurrentMarker:
                     t.currentPosition != null || !widget.viewModel.isHardwareMode,
                 onUserDrag: () {

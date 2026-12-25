@@ -16,6 +16,7 @@ class GpsTrackPoint {
     required this.gradePercent,
     required this.elevationGainDeltaM,
     required this.timestamp,
+    this.headingDeg,
   });
 
   final LatLng position;
@@ -26,6 +27,7 @@ class GpsTrackPoint {
   final double gradePercent;
   final double elevationGainDeltaM;
   final DateTime timestamp;
+  final double? headingDeg;
 }
 
 /// Wrapper GPS berbasis `geolocator` untuk pelacakan rute, jarak, kecepatan
@@ -147,6 +149,23 @@ class GpsTrackingService {
 
     final speedKmh = (position.speed * 3.6).clamp(0.0, 120.0);
 
+    double? headingDeg;
+    if (position.heading >= 0 &&
+        position.heading <= 360 &&
+        position.speed >= 0.8) {
+      headingDeg = position.heading;
+    } else if (previous != null && distanceDeltaM >= 2.5) {
+      final bearing = Geolocator.bearingBetween(
+        previous.latitude,
+        previous.longitude,
+        position.latitude,
+        position.longitude,
+      );
+      headingDeg = (bearing + 360.0) % 360.0;
+    } else if (position.heading >= 0 && position.heading <= 360) {
+      headingDeg = position.heading;
+    }
+
     _trackController.add(
       GpsTrackPoint(
         position: LatLng(position.latitude, position.longitude),
@@ -157,6 +176,7 @@ class GpsTrackingService {
         gradePercent: gradeSample.gradePercent,
         elevationGainDeltaM: gradeSample.elevationGainDeltaM,
         timestamp: position.timestamp,
+        headingDeg: headingDeg,
       ),
     );
   }

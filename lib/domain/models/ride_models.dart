@@ -55,6 +55,7 @@ class RideTelemetry {
     this.cadenceHistory = const [],
     this.routePoints = const [],
     this.currentPosition,
+    this.headingDeg,
   });
 
   final RideStatus status;
@@ -71,6 +72,7 @@ class RideTelemetry {
   final List<double> cadenceHistory;
   final List<LatLng> routePoints;
   final LatLng? currentPosition;
+  final double? headingDeg;
 
   String get formattedDuration {
     final hours = elapsed.inHours.toString().padLeft(2, '0');

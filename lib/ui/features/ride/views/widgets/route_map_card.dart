@@ -1,5 +1,7 @@
+import 'dart:math' as math;
+
 import 'package:flutter_map/flutter_map.dart';
-import 'package:latlong2/latlong.dart';
+import 'package:latlong2/latlong.dart' hide Path;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/theme/app_theme.dart';
@@ -11,6 +13,7 @@ class LiveRideMap extends StatelessWidget {
     required this.routePoints,
     required this.currentPosition,
     required this.isDarkMap,
+    this.headingDeg,
     this.showCurrentMarker = true,
     this.onUserDrag,
   });
@@ -19,6 +22,7 @@ class LiveRideMap extends StatelessWidget {
   final List<LatLng> routePoints;
   final LatLng currentPosition;
   final bool isDarkMap;
+  final double? headingDeg;
   final bool showCurrentMarker;
   final VoidCallback? onUserDrag;
 
@@ -87,34 +91,124 @@ class LiveRideMap extends StatelessWidget {
             if (showCurrentMarker)
               Marker(
                 point: currentPosition,
-                width: 34,
-                height: 34,
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF3B82F6).withValues(alpha: 0.28),
-                    shape: BoxShape.circle,
-                  ),
-                  alignment: Alignment.center,
-                  child: Container(
-                    width: 18,
-                    height: 18,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF2563EB),
-                      shape: BoxShape.circle,
-                      border: Border.all(color: Colors.white, width: 3),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.35),
-                          blurRadius: 6,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
+                width: 68,
+                height: 68,
+                child: _RiderLocationMarker(headingDeg: headingDeg),
               ),
           ],
         ),
       ],
     );
   }
+}
+
+class _RiderLocationMarker extends StatelessWidget {
+  const _RiderLocationMarker({this.headingDeg});
+
+  final double? headingDeg;
+
+  @override
+  Widget build(BuildContext context) {
+    final hasHeading = headingDeg != null && headingDeg!.isFinite;
+
+    if (!hasHeading) {
+      return Center(
+        child: Container(
+          width: 34,
+          height: 34,
+          decoration: BoxDecoration(
+            color: const Color(0xFF3B82F6).withValues(alpha: 0.28),
+            shape: BoxShape.circle,
+          ),
+          alignment: Alignment.center,
+          child: Container(
+            width: 18,
+            height: 18,
+            decoration: BoxDecoration(
+              color: const Color(0xFF2563EB),
+              shape: BoxShape.circle,
+              border: Border.all(color: Colors.white, width: 3),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.35),
+                  blurRadius: 6,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Transform.rotate(
+      angle: headingDeg! * math.pi / 180.0,
+      child: CustomPaint(
+        size: const Size(68, 68),
+        painter: _HeadingMarkerPainter(),
+      ),
+    );
+  }
+}
+
+/// Menggambar penanda posisi dengan kerucut arah depan, panah navigasi putih
+/// bertepi biru menghadap ke atas (Utara / 0°), dan ekor kecil di belakang
+/// agar pengguna langsung mengenali arah depan dan belakang.
+class _HeadingMarkerPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+
+    // 1. Kerucut sorot arah depan (translucent blue beam)
+    final coneRect = Rect.fromCircle(center: center, radius: size.width * 0.48);
+    final conePaint = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          const Color(0xFF3B82F6).withValues(alpha: 0.42),
+          const Color(0xFF3B82F6).withValues(alpha: 0.0),
+        ],
+      ).createShader(coneRect)
+      ..style = PaintingStyle.fill;
+
+    canvas.drawArc(
+      coneRect,
+      -math.pi / 2 - (math.pi / 6), // -120° (kiri depan)
+      math.pi / 3, // lebar 60°
+      true,
+      conePaint,
+    );
+
+    // 2. Halo lingkaran lembut di tengah
+    final haloPaint = Paint()
+      ..color = const Color(0xFF3B82F6).withValues(alpha: 0.24)
+      ..style = PaintingStyle.fill;
+    canvas.drawCircle(center, 15, haloPaint);
+
+    // 3. Panah navigasi (ujung tajam = depan, lekukan dalam = belakang)
+    final arrowPath = Path()
+      ..moveTo(center.dx, center.dy - 14) // Ujung depan (atas)
+      ..lineTo(center.dx + 10.5, center.dy + 10) // Sayap kanan belakang
+      ..lineTo(center.dx, center.dy + 5.5) // Lekukan belakang
+      ..lineTo(center.dx - 10.5, center.dy + 10) // Sayap kiri belakang
+      ..close();
+
+    // Bayangan tipis
+    canvas.drawShadow(arrowPath, Colors.black.withValues(alpha: 0.55), 4, false);
+
+    // Isi biru navigasi
+    final fillPaint = Paint()
+      ..color = const Color(0xFF2563EB)
+      ..style = PaintingStyle.fill;
+    canvas.drawPath(arrowPath, fillPaint);
+
+    // Garis tepi putih agar kontras di peta gelap maupun terang
+    final strokePaint = Paint()
+      ..color = Colors.white
+      ..strokeWidth = 2.6
+      ..strokeJoin = StrokeJoin.round
+      ..style = PaintingStyle.stroke;
+    canvas.drawPath(arrowPath, strokePaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

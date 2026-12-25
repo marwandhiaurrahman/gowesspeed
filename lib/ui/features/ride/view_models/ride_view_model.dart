@@ -75,6 +75,7 @@ class RideViewModel extends ChangeNotifier {
 
   Timer? _timer;
   final Random _random = Random();
+  static const Distance _distance = Distance();
   int _routeSegmentIndex = 0;
   double _routeSegmentT = 0.0;
 
@@ -83,6 +84,12 @@ class RideViewModel extends ChangeNotifier {
     cadenceHistory: const [0, 62, 74, 80, 84, 82, 88, 90, 87, 85],
     routePoints: _demoLoopWaypoints.sublist(0, 5),
     currentPosition: _demoLoopWaypoints[4],
+    headingDeg: (_distance.bearing(
+              _demoLoopWaypoints[3],
+              _demoLoopWaypoints[4],
+            ) +
+            360.0) %
+        360.0,
   );
   RideTelemetry get telemetry => _telemetry;
 
@@ -191,6 +198,9 @@ class RideViewModel extends ChangeNotifier {
         _latestBleSpeedKmh = 0;
         _latestBleCadenceRpm = 0;
         _hasBleWheelData = false;
+        if (_telemetry.status == RideStatus.idle) {
+          _telemetry = _copyTelemetry(speedKmh: 0, cadenceRpm: 0);
+        }
       }
       notifyListeners();
     });
@@ -201,8 +211,28 @@ class RideViewModel extends ChangeNotifier {
       if (metrics.hasWheelData) {
         _hasBleWheelData = true;
       }
+
+      if (_telemetry.status == RideStatus.idle) {
+        // Izinkan pengecekan langsung sensor cadence (dan speed roda bila ada)
+        // saat standby tanpa merekam jarak, durasi, atau rute.
+        final nextSpeed = _hasBleWheelData
+            ? _latestBleSpeedKmh
+            : _telemetry.speedKmh;
+        if (_telemetry.cadenceRpm != _latestBleCadenceRpm ||
+            _telemetry.speedKmh != nextSpeed) {
+          _telemetry = _copyTelemetry(
+            speedKmh: nextSpeed,
+            cadenceRpm: _latestBleCadenceRpm,
+          );
+          notifyListeners();
+        }
+        return;
+      }
+
       if (_telemetry.status == RideStatus.recording &&
-          metrics.wheelDistanceDeltaM > 0) {
+          (metrics.wheelDistanceDeltaM > 0 ||
+              metrics.hasCrankData ||
+              _telemetry.cadenceRpm != _latestBleCadenceRpm)) {
         final nextDistanceKm =
             _telemetry.distanceKm + (metrics.wheelDistanceDeltaM / 1000.0);
         _telemetry = _copyTelemetry(
@@ -216,8 +246,12 @@ class RideViewModel extends ChangeNotifier {
 
     _gpsTrackSub = _gpsTrackingService.trackStream.listen((point) {
       _latestGpsSpeedKmh = point.speedKmh;
+      final nextHeading = point.headingDeg ?? _telemetry.headingDeg;
       if (_telemetry.status == RideStatus.idle) {
-        _telemetry = _copyTelemetry(currentPosition: point.position);
+        _telemetry = _copyTelemetry(
+          currentPosition: point.position,
+          headingDeg: nextHeading,
+        );
         notifyListeners();
         return;
       }
@@ -241,6 +275,7 @@ class RideViewModel extends ChangeNotifier {
         gradePercent: point.gradePercent,
         routePoints: nextRoutePoints,
         currentPosition: point.position,
+        headingDeg: nextHeading,
       );
       notifyListeners();
     });
@@ -311,6 +346,14 @@ class RideViewModel extends ChangeNotifier {
             ? (startPoint != null ? [startPoint] : const [])
             : [startPoint!],
         currentPosition: startPoint,
+        headingDeg: isHardwareMode
+            ? _telemetry.headingDeg
+            : (_distance.bearing(
+                      _demoLoopWaypoints[0],
+                      _demoLoopWaypoints[1],
+                    ) +
+                    360.0) %
+                360.0,
       );
     } else {
       _telemetry = _copyTelemetry(status: RideStatus.recording);
@@ -412,6 +455,7 @@ class RideViewModel extends ChangeNotifier {
         ? RideTelemetry(
             status: RideStatus.idle,
             currentPosition: _telemetry.currentPosition,
+            headingDeg: _telemetry.headingDeg,
           )
         : RideTelemetry(
             status: RideStatus.idle,
@@ -419,6 +463,12 @@ class RideViewModel extends ChangeNotifier {
             cadenceHistory: const [0, 62, 74, 80, 84, 82, 88, 90, 87, 85],
             routePoints: _demoLoopWaypoints.sublist(0, 5),
             currentPosition: _demoLoopWaypoints[4],
+            headingDeg: (_distance.bearing(
+                      _demoLoopWaypoints[3],
+                      _demoLoopWaypoints[4],
+                    ) +
+                    360.0) %
+                360.0,
           );
     if (isHardwareMode) {
       unawaited(locateCurrentPosition());
@@ -605,6 +655,10 @@ class RideViewModel extends ChangeNotifier {
     }
 
     final nextPosition = _advanceDemoPosition();
+    final segmentStart = _demoLoopWaypoints[_routeSegmentIndex];
+    final segmentEnd = _demoLoopWaypoints[_routeSegmentIndex + 1];
+    final nextHeading =
+        (_distance.bearing(segmentStart, segmentEnd) + 360.0) % 360.0;
     final nextRoutePoints = [..._telemetry.routePoints, nextPosition];
     if (nextRoutePoints.length > 250) {
       nextRoutePoints.removeAt(0);
@@ -629,6 +683,7 @@ class RideViewModel extends ChangeNotifier {
       cadenceHistory: nextCadenceHistory,
       routePoints: nextRoutePoints,
       currentPosition: nextPosition,
+      headingDeg: nextHeading,
     );
     unawaited(
       _foregroundService.updateNotification(
@@ -670,6 +725,7 @@ class RideViewModel extends ChangeNotifier {
     List<double>? cadenceHistory,
     List<LatLng>? routePoints,
     LatLng? currentPosition,
+    double? headingDeg,
   }) {
     return RideTelemetry(
       status: status ?? _telemetry.status,
@@ -686,6 +742,7 @@ class RideViewModel extends ChangeNotifier {
       cadenceHistory: cadenceHistory ?? _telemetry.cadenceHistory,
       routePoints: routePoints ?? _telemetry.routePoints,
       currentPosition: currentPosition ?? _telemetry.currentPosition,
+      headingDeg: headingDeg ?? _telemetry.headingDeg,
     );
   }
 

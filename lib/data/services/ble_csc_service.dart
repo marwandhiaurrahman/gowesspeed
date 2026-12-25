@@ -68,6 +68,40 @@ class BleCscService {
     _parser.updateWheelCircumference(mm);
   }
 
+  static const List<String> _knownSensorKeywords = [
+    'cs600',
+    'geoid',
+    'magene',
+    's3',
+    'coospo',
+    'bk',
+    'xoss',
+    'cycplus',
+    'wahoo',
+    'garmin',
+    'igpsport',
+    'bryton',
+    'speed',
+    'spd',
+    'cadence',
+    'cad',
+    'csc',
+    'bike',
+    'gemini',
+  ];
+
+  bool _isLikelyCscSensor(ScanResult result) {
+    final serviceUuids = result.advertisementData.serviceUuids;
+    if (serviceUuids.any((uuid) => uuid == cscServiceUuid)) {
+      return true;
+    }
+
+    final advName = result.advertisementData.advName.toLowerCase();
+    final platformName = result.device.platformName.toLowerCase();
+    final combined = '$advName $platformName';
+    return _knownSensorKeywords.any(combined.contains);
+  }
+
   Future<void> startScan({
     Duration timeout = const Duration(seconds: 8),
   }) async {
@@ -79,6 +113,8 @@ class BleCscService {
     _scanSubscription = FlutterBluePlus.scanResults.listen((results) {
       final sensors = <SensorDevice>[];
       for (final result in results) {
+        if (!_isLikelyCscSensor(result)) continue;
+
         final id = result.device.remoteId.str;
         _foundDevices[id] = result.device;
 
@@ -102,10 +138,10 @@ class BleCscService {
       _discoveredController.add(sensors);
     });
 
-    await FlutterBluePlus.startScan(
-      withServices: [cscServiceUuid],
-      timeout: timeout,
-    );
+    // Tanpa filter hardware `withServices` agar sensor seperti GEOID CS600
+    // yang tidak selalu menyertakan UUID 0x1816 di paket advertising awal
+    // tetap terdeteksi (difilter di sisi aplikasi lewat `_isLikelyCscSensor`).
+    await FlutterBluePlus.startScan(timeout: timeout);
   }
 
   Future<void> stopScan() async {
@@ -121,12 +157,14 @@ class BleCscService {
     final device = _foundDevices[remoteId];
     if (device == null) return false;
 
+    // Hentikan scan terlebih dahulu agar koneksi GATT Android tidak timeout/error 133.
+    await stopScan();
     await disconnect();
     _parser.reset();
 
     try {
       await device.connect(
-        timeout: const Duration(seconds: 10),
+        timeout: const Duration(seconds: 12),
         autoConnect: false,
       );
       _connectedDevice = device;
@@ -152,6 +190,7 @@ class BleCscService {
       }
 
       if (measurementChar == null) {
+        debugPrint('BleCscService: CSC 0x2A5B tidak ditemukan pada $remoteId');
         await disconnect();
         return false;
       }
@@ -166,7 +205,8 @@ class BleCscService {
 
       _startStopTimeoutTimer();
       return true;
-    } catch (_) {
+    } catch (e) {
+      debugPrint('BleCscService: gagal terhubung ke $remoteId -> $e');
       await disconnect();
       return false;
     }
