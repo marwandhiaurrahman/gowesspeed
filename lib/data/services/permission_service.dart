@@ -79,6 +79,27 @@ class PermissionService {
     return _mapStatuses(statuses);
   }
 
+  Future<bool> requestAudioStoragePermission() async {
+    if (!_isAndroid) {
+      return true;
+    }
+
+    // Android 13+ menggunakan Permission.audio (READ_MEDIA_AUDIO),
+    // sedangkan Android 12 ke bawah menggunakan Permission.storage.
+    final audioStatus = await Permission.audio.status;
+    if (audioStatus.isGranted || audioStatus.isLimited) {
+      return true;
+    }
+
+    final audioResult = await Permission.audio.request();
+    if (audioResult.isGranted || audioResult.isLimited) {
+      return true;
+    }
+
+    final storageResult = await Permission.storage.request();
+    return storageResult.isGranted || storageResult.isLimited;
+  }
+
   Future<bool> openAppSettingsPage() async {
     if (!_isAndroid) return false;
     return openAppSettings();

@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../history/views/history_view.dart';
+import '../../music/view_models/music_view_model.dart';
+import '../../music/views/music_view.dart';
 import '../../ride/view_models/ride_view_model.dart';
 import '../../ride/views/ride_view.dart';
 import '../../sensors/views/sensors_view.dart';
@@ -16,11 +18,13 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> {
   final RideViewModel _viewModel = RideViewModel();
+  final MusicViewModel _musicViewModel = MusicViewModel();
   int _selectedIndex = 0;
 
   @override
   void dispose() {
     _viewModel.dispose();
+    _musicViewModel.dispose();
     super.dispose();
   }
 
@@ -35,9 +39,12 @@ class _MainShellState extends State<MainShell> {
     final pages = [
       RideView(
         viewModel: _viewModel,
+        musicViewModel: _musicViewModel,
         onOpenSensors: () => _openTab(1),
+        onOpenMusic: () => _openTab(2),
       ),
       SensorsView(viewModel: _viewModel),
+      MusicView(viewModel: _musicViewModel),
       HistoryView(viewModel: _viewModel),
     ];
 
@@ -51,6 +58,11 @@ class _MainShellState extends State<MainShell> {
         icon: Icon(Icons.bluetooth_outlined),
         selectedIcon: Icon(Icons.bluetooth_connected),
         label: 'Sensor',
+      ),
+      NavigationDestination(
+        icon: Icon(Icons.library_music_outlined),
+        selectedIcon: Icon(Icons.library_music),
+        label: 'Musik',
       ),
       NavigationDestination(
         icon: Icon(Icons.history_outlined),
@@ -89,6 +101,11 @@ class _MainShellState extends State<MainShell> {
                         icon: Icon(Icons.bluetooth_outlined),
                         selectedIcon: Icon(Icons.bluetooth_connected),
                         label: Text('Sensor'),
+                      ),
+                      NavigationRailDestination(
+                        icon: Icon(Icons.library_music_outlined),
+                        selectedIcon: Icon(Icons.library_music),
+                        label: Text('Musik'),
                       ),
                       NavigationRailDestination(
                         icon: Icon(Icons.history_outlined),

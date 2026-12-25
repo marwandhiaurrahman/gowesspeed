@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../domain/models/ride_models.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../music/view_models/music_view_model.dart';
 import '../view_models/ride_view_model.dart';
 import 'widgets/route_map_card.dart';
 
@@ -15,10 +16,14 @@ class RideView extends StatefulWidget {
     super.key,
     required this.viewModel,
     required this.onOpenSensors,
+    this.musicViewModel,
+    this.onOpenMusic,
   });
 
   final RideViewModel viewModel;
   final VoidCallback onOpenSensors;
+  final MusicViewModel? musicViewModel;
+  final VoidCallback? onOpenMusic;
 
   @override
   State<RideView> createState() => _RideViewState();
@@ -91,12 +96,17 @@ class _RideViewState extends State<RideView> {
 
   @override
   Widget build(BuildContext context) {
+    final listenable = widget.musicViewModel != null
+        ? Listenable.merge([widget.viewModel, widget.musicViewModel!])
+        : widget.viewModel;
+
     return ListenableBuilder(
-      listenable: widget.viewModel,
+      listenable: listenable,
       builder: (context, _) {
         final t = widget.viewModel.telemetry;
         final sensor = widget.viewModel.primaryConnectedSensor;
         final currentPos = t.currentPosition ?? _defaultCenter;
+        final musicVm = widget.musicViewModel;
 
         return Stack(
           children: [
@@ -164,6 +174,17 @@ class _RideViewState extends State<RideView> {
                     ),
                   ),
                   const SizedBox(width: 8),
+                  if (widget.onOpenMusic != null) ...[
+                    _FloatingCircleButton(
+                      tooltip: 'Musik Gowes',
+                      icon: Icons.music_note_rounded,
+                      iconColor: widget.musicViewModel?.isPlaying == true
+                          ? AppTheme.primaryOrange
+                          : Colors.white,
+                      onTap: widget.onOpenMusic!,
+                    ),
+                    const SizedBox(width: 8),
+                  ],
                   _FloatingCircleButton(
                     tooltip: 'Pengaturan Sensor',
                     icon: Icons.settings_rounded,
@@ -231,6 +252,21 @@ class _RideViewState extends State<RideView> {
                     ),
                   ),
                   const SizedBox(height: 12),
+                  if (musicVm != null && musicVm.currentTrack != null) ...[
+                    Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 640),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          child: _RideMiniMusicBar(
+                            viewModel: musicVm,
+                            onOpenMusic: widget.onOpenMusic,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
                   Center(
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 640),
@@ -729,6 +765,98 @@ class _BottomActionDrawer extends StatelessWidget {
                     ),
                   ],
                 ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RideMiniMusicBar extends StatelessWidget {
+  const _RideMiniMusicBar({
+    required this.viewModel,
+    this.onOpenMusic,
+  });
+
+  final MusicViewModel viewModel;
+  final VoidCallback? onOpenMusic;
+
+  @override
+  Widget build(BuildContext context) {
+    final track = viewModel.currentTrack;
+    if (track == null) return const SizedBox.shrink();
+
+    return Material(
+      color: AppTheme.surface.withValues(alpha: 0.9),
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        onTap: onOpenMusic,
+        borderRadius: BorderRadius.circular(18),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: viewModel.isPlaying
+                  ? AppTheme.primaryOrange.withValues(alpha: 0.65)
+                  : AppTheme.border,
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                viewModel.isPlaying
+                    ? Icons.graphic_eq_rounded
+                    : Icons.music_note_rounded,
+                color: AppTheme.primaryOrange,
+                size: 20,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  track.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: AppTheme.textPrimary,
+                  ),
+                ),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: 'Lagu sebelumnya',
+                onPressed: viewModel.playPrevious,
+                icon: const Icon(
+                  Icons.skip_previous_rounded,
+                  color: AppTheme.textPrimary,
+                  size: 22,
+                ),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: viewModel.isPlaying ? 'Jeda' : 'Putar',
+                onPressed: viewModel.togglePlayPause,
+                icon: Icon(
+                  viewModel.isPlaying
+                      ? Icons.pause_circle_filled_rounded
+                      : Icons.play_circle_filled_rounded,
+                  color: AppTheme.primaryOrange,
+                  size: 28,
+                ),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: 'Lagu berikutnya',
+                onPressed: viewModel.playNext,
+                icon: const Icon(
+                  Icons.skip_next_rounded,
+                  color: AppTheme.textPrimary,
+                  size: 22,
+                ),
+              ),
             ],
           ),
         ),

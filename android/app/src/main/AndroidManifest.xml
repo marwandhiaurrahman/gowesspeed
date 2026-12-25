@@ -29,6 +29,12 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <!-- Akses file audio lokal untuk pemutar musik folder -->
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+
     <!-- Opsional agar perangkat tanpa BLE tetap bisa memasang aplikasi -->
     <uses-feature
         android:name="android.hardware.bluetooth_le"
