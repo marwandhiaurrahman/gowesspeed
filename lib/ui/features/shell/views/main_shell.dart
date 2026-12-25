@@ -29,7 +29,9 @@ class _MainShellState extends State<MainShell> {
   late final MusicViewModel _musicViewModel = MusicViewModel(
     foregroundService: _foregroundService,
   );
-  late final GroupRideViewModel _groupRideViewModel = GroupRideViewModel();
+  late final GroupRideViewModel _groupRideViewModel = GroupRideViewModel(
+    foregroundService: _foregroundService,
+  );
   Timer? _groupLocationTimer;
   int _selectedIndex = 0;
 
@@ -38,6 +40,11 @@ class _MainShellState extends State<MainShell> {
     super.initState();
     _groupRideViewModel.addListener(_syncAudioDucking);
     _groupRideViewModel.onMusicSyncReceived = (command, _) {
+      // Hindari memutar musik lokal bersamaan dengan siaran LiveKit Track.
+      if (_groupRideViewModel.state.isBroadcastingMusic ||
+          _groupRideViewModel.state.remoteMusicBroadcaster != null) {
+        return;
+      }
       unawaited(
         _musicViewModel.applyRemoteSync(
           trackId: command.trackId,
@@ -63,9 +70,13 @@ class _MainShellState extends State<MainShell> {
   }
 
   void _syncAudioDucking() {
+    final groupState = _groupRideViewModel.state;
+    // Jangan kecilkan volume player lokal milik penyiar musik karena suara
+    // yang di-capture ke semua pendengar akan ikut mengecil.
     final shouldDuck =
-        _groupRideViewModel.state.isConnected &&
-        _groupRideViewModel.state.isDuckingAudio;
+        groupState.isConnected &&
+        groupState.isDuckingAudio &&
+        !groupState.isBroadcastingMusic;
     unawaited(_musicViewModel.setDucked(shouldDuck));
   }
 

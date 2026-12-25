@@ -6,6 +6,7 @@ import 'package:latlong2/latlong.dart';
 import '../../../../data/services/livekit_group_service.dart';
 import '../../../../data/services/livekit_token_service.dart';
 import '../../../../data/services/permission_service.dart';
+import '../../../../data/services/ride_foreground_service.dart';
 import '../../../../domain/models/group_ride_models.dart';
 
 /// ViewModel untuk mengelola sesi Gowes Bareng (LiveKit):
@@ -16,7 +17,10 @@ class GroupRideViewModel extends ChangeNotifier {
     LiveKitGroupService? liveKitService,
     LiveKitTokenService? tokenService,
     PermissionService? permissionService,
-  }) : _liveKitService = liveKitService ?? LiveKitGroupService(),
+    RideForegroundService? foregroundService,
+  }) : _liveKitService =
+           liveKitService ??
+           LiveKitGroupService(foregroundService: foregroundService),
        _tokenService = tokenService ?? const LiveKitTokenService(),
        _permissionService = permissionService ?? const PermissionService() {
     _bindStreams();
@@ -62,7 +66,11 @@ class GroupRideViewModel extends ChangeNotifier {
     });
 
     _participantsSub = _liveKitService.participantsStream.listen((list) {
-      final anyoneSpeaking = list.any((p) => !p.isLocal && p.isSpeaking);
+      // Hanya lakukan ducking jika teman benar-benar membuka mic & bicara,
+      // agar track siaran musik (yang mic-nya mati) tidak memicu ducking terus.
+      final anyoneSpeaking = list.any(
+        (p) => !p.isLocal && p.isSpeaking && p.isMicEnabled,
+      );
       _state = _state.copyWith(
         participants: list,
         isDuckingAudio: anyoneSpeaking,
@@ -247,12 +255,17 @@ class GroupRideViewModel extends ChangeNotifier {
   }
 
   /// Mengirim perintah sinkronisasi musik (play/pause/posisi) ke seluruh room.
+  /// Dilewati otomatis saat sedang menyiarkan/menerima track musik LiveKit
+  /// agar tidak terjadi audio ganda (echo) di sisi pendengar.
   Future<void> broadcastMusicSync({
     required String trackId,
     required bool isPlaying,
     required Duration position,
   }) async {
     if (!_state.isConnected || !_isMusicSyncEnabled) return;
+    if (_state.isBroadcastingMusic || _state.remoteMusicBroadcaster != null) {
+      return;
+    }
 
     await _liveKitService.broadcastMusicSync(
       MusicSyncCommand(

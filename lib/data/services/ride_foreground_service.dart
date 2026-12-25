@@ -42,6 +42,7 @@ class RideForegroundService {
 
   bool _initialized = false;
   bool _hasLocationServiceType = false;
+  bool _hasMediaProjectionServiceType = false;
   DateTime? _lastNotificationUpdate;
 
   bool _isRideActive = false;
@@ -52,6 +53,8 @@ class RideForegroundService {
 
   bool _isMusicPlaying = false;
   String? _musicTitle;
+
+  bool _isMediaProjectionActive = false;
 
   bool get isSupported =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -140,10 +143,21 @@ class RideForegroundService {
     await _syncService(force: true);
   }
 
+  /// Mengaktifkan atau menonaktifkan tipe `mediaProjection` pada foreground
+  /// service. Wajib dipanggil **setelah** user menyetujui dialog izin
+  /// `MediaProjection` (`Hardware.instance.requestCapturePermission()`) dan
+  /// **sebelum** `getMediaProjection()` dipanggil (Android 14+ / API 34+).
+  Future<void> setMediaProjectionActive(bool active) async {
+    if (_isMediaProjectionActive == active) return;
+    _isMediaProjectionActive = active;
+    await _syncService(force: true);
+  }
+
   Future<void> _syncService({bool force = false}) async {
     if (!isSupported) return;
 
-    final shouldRun = _isRideActive || _isMusicPlaying;
+    final shouldRun =
+        _isRideActive || _isMusicPlaying || _isMediaProjectionActive;
     final isRunning = await FlutterForegroundTask.isRunningService;
 
     if (!shouldRun) {
@@ -151,6 +165,7 @@ class RideForegroundService {
         await FlutterForegroundTask.stopService();
       }
       _hasLocationServiceType = false;
+      _hasMediaProjectionServiceType = false;
       _lastNotificationUpdate = null;
       return;
     }
@@ -177,14 +192,18 @@ class RideForegroundService {
         callback: rideForegroundStartCallback,
       );
       _hasLocationServiceType = _isRideActive;
+      _hasMediaProjectionServiceType = _isMediaProjectionActive;
       _lastNotificationUpdate = now;
       return;
     }
 
-    // Jika service sebelumnya berjalan hanya untuk musik (mediaPlayback) dan
-    // sekarang tracking dimulai, restart service agar tipe location &
-    // connectedDevice terdaftar di Android 14+.
-    if (_isRideActive && !_hasLocationServiceType) {
+    // Jika service sebelumnya berjalan tanpa tipe yang baru dibutuhkan
+    // (location atau mediaProjection), restart service agar tipe baru
+    // terdaftar di Android 14+.
+    final needsLocationUpgrade = _isRideActive && !_hasLocationServiceType;
+    final needsProjectionUpgrade =
+        _isMediaProjectionActive && !_hasMediaProjectionServiceType;
+    if (needsLocationUpgrade || needsProjectionUpgrade) {
       await FlutterForegroundTask.stopService();
       await FlutterForegroundTask.startService(
         serviceId: _serviceId,
@@ -193,7 +212,8 @@ class RideForegroundService {
         notificationText: text,
         callback: rideForegroundStartCallback,
       );
-      _hasLocationServiceType = true;
+      _hasLocationServiceType = _isRideActive;
+      _hasMediaProjectionServiceType = _isMediaProjectionActive;
       _lastNotificationUpdate = now;
       return;
     }
@@ -206,17 +226,27 @@ class RideForegroundService {
   }
 
   List<ForegroundServiceTypes> _desiredServiceTypes() {
+    final types = <ForegroundServiceTypes>[];
     if (_isRideActive) {
-      return [
-        ForegroundServiceTypes.location,
-        ForegroundServiceTypes.connectedDevice,
-        if (_isMusicPlaying) ForegroundServiceTypes.mediaPlayback,
-      ];
+      types.add(ForegroundServiceTypes.location);
+      types.add(ForegroundServiceTypes.connectedDevice);
     }
-    return const [ForegroundServiceTypes.mediaPlayback];
+    if (_isMusicPlaying) {
+      types.add(ForegroundServiceTypes.mediaPlayback);
+    }
+    if (_isMediaProjectionActive) {
+      types.add(ForegroundServiceTypes.mediaProjection);
+    }
+    if (types.isEmpty) {
+      types.add(ForegroundServiceTypes.mediaPlayback);
+    }
+    return types;
   }
 
   String _buildNotificationTitle() {
+    if (_isMediaProjectionActive && !_isRideActive) {
+      return 'GowesSpeed • Siaran Musik Aktif';
+    }
     if (_isRideActive) {
       if (_isRidePaused) {
         return _isMusicPlaying
@@ -232,6 +262,10 @@ class RideForegroundService {
 
   String _buildNotificationText() {
     final musicPart = _musicTitle != null ? '♪ $_musicTitle' : '♪ Musik aktif';
+
+    if (_isMediaProjectionActive && !_isRideActive) {
+      return 'Menyiarkan audio musik ke room Gowes Bareng';
+    }
 
     if (_isRideActive) {
       final ridePart = _formatRideText(

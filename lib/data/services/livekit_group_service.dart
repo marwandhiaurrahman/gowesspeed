@@ -1,18 +1,24 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:livekit_client/livekit_client.dart';
 
 import '../../domain/models/group_ride_models.dart';
+import 'ride_foreground_service.dart';
 
 /// Service wrapper di atas SDK `livekit_client` untuk fitur Gowes Bareng:
 /// - Voice chat grup (SFU)
 /// - Broadcast & terima lokasi teman via Data Channel
 /// - Sinkronisasi musik bersama via Data Channel
 class LiveKitGroupService {
+  LiveKitGroupService({this._foregroundService});
+
+  final RideForegroundService? _foregroundService;
   Room? _room;
   EventsListener<RoomEvent>? _listener;
   LocalTrackPublication<LocalAudioTrack>? _musicBroadcastPub;
   LocalAudioTrack? _musicBroadcastTrack;
+  bool _isStartingBroadcast = false;
 
   final _connectionStatusController =
       StreamController<GroupConnectionStatus>.broadcast();
@@ -67,6 +73,10 @@ class LiveKitGroupService {
             noiseSuppression: true,
             autoGainControl: true,
           ),
+          defaultAudioPublishOptions: AudioPublishOptions(
+            dtx: true,
+            red: true,
+          ),
         ),
       );
 
@@ -108,11 +118,30 @@ class LiveKitGroupService {
       return false;
     }
 
-    if (_musicBroadcastPub != null) {
-      return true;
+    if (_musicBroadcastPub != null || _isStartingBroadcast) {
+      return _musicBroadcastPub != null;
     }
 
+    _isStartingBroadcast = true;
+    final isAndroid =
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
     try {
+      // Android 14+ / 16 (API 34+): user harus menyetujui izin MediaProjection
+      // lebih dulu, lalu foreground service bertipe `mediaProjection` wajib
+      // berjalan sebelum `getMediaProjection()` dipanggil.
+      if (isAndroid) {
+        // ignore: experimental_member_use
+        final granted = await Hardware.instance.requestCapturePermission();
+        if (!granted) {
+          _errorController.add(
+            'Izin berbagi audio perangkat ditolak. Aktifkan izin saat dialog muncul.',
+          );
+          return false;
+        }
+        await _foregroundService?.setMediaProjectionActive(true);
+      }
+
       final tracks = await LocalVideoTrack.createScreenShareTracksWithAudio(
         const ScreenShareCaptureOptions(captureScreenAudio: true),
       );
@@ -133,6 +162,7 @@ class LiveKitGroupService {
       }
 
       if (capturedAudio == null) {
+        await _foregroundService?.setMediaProjectionActive(false);
         _errorController.add(
           'Audio perangkat tidak berhasil ditangkap. Pastikan izin "Share audio" diaktifkan (Android 10+ / tab audio browser).',
         );
@@ -144,7 +174,7 @@ class LiveKitGroupService {
         capturedAudio,
         publishOptions: const AudioPublishOptions(
           name: 'gowes_music_broadcast',
-          dtx: false,
+          dtx: true,
           red: true,
         ),
       );
@@ -155,6 +185,8 @@ class LiveKitGroupService {
       _errorController.add('Gagal menyiarkan audio musik: $e');
       await stopMusicBroadcast();
       return false;
+    } finally {
+      _isStartingBroadcast = false;
     }
   }
 
@@ -181,6 +213,7 @@ class LiveKitGroupService {
       } catch (_) {}
     }
 
+    await _foregroundService?.setMediaProjectionActive(false);
     _emitMusicBroadcastState();
   }
 
