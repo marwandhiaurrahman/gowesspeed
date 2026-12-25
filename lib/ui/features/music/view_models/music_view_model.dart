@@ -7,19 +7,26 @@ import 'package:flutter/services.dart';
 import 'package:just_audio/just_audio.dart';
 
 import '../../../../data/services/local_music_service.dart';
+import '../../../../data/services/permission_service.dart';
+import '../../../../data/services/ride_foreground_service.dart';
 import '../../../../domain/models/music_models.dart';
 
 /// ViewModel untuk mengelola pemutar musik lokal dari 1 folder di smartphone.
 class MusicViewModel extends ChangeNotifier {
   MusicViewModel({
     this._musicService = const LocalMusicService(),
+    this._permissionService = const PermissionService(),
+    RideForegroundService? foregroundService,
     AudioPlayer? audioPlayer,
-  }) : _player = audioPlayer ?? AudioPlayer() {
+  }) : _foregroundService = foregroundService ?? RideForegroundService(),
+       _player = audioPlayer ?? AudioPlayer() {
     _bindPlayerStreams();
     unawaited(_restoreLastFolder());
   }
 
   final LocalMusicService _musicService;
+  final PermissionService _permissionService;
+  final RideForegroundService _foregroundService;
   final AudioPlayer _player;
   final Random _random = Random();
 
@@ -83,6 +90,7 @@ class MusicViewModel extends ChangeNotifier {
       }
 
       if (changed) {
+        _syncMusicNotification();
         notifyListeners();
       }
     });
@@ -212,8 +220,10 @@ class MusicViewModel extends ChangeNotifier {
     notifyListeners();
 
     try {
+      await _permissionService.requestNotificationPermission();
       await _setSourceForTrack(_tracks[index]);
       await _player.play();
+      _syncMusicNotification();
     } catch (e) {
       _errorMessage = 'Tidak bisa memutar "${_tracks[index].title}".';
       _isLoadingTrack = false;
@@ -245,6 +255,7 @@ class MusicViewModel extends ChangeNotifier {
       await _player.seek(Duration.zero);
     }
 
+    await _permissionService.requestNotificationPermission();
     await _player.play();
   }
 
@@ -351,11 +362,21 @@ class MusicViewModel extends ChangeNotifier {
     return null;
   }
 
+  void _syncMusicNotification() {
+    unawaited(
+      _foregroundService.updateMusicState(
+        isPlaying: _isPlaying,
+        trackTitle: currentTrack?.title,
+      ),
+    );
+  }
+
   @override
   void dispose() {
     unawaited(_playerStateSub?.cancel());
     unawaited(_positionSub?.cancel());
     unawaited(_durationSub?.cancel());
+    unawaited(_foregroundService.updateMusicState(isPlaying: false));
     unawaited(_player.dispose());
     super.dispose();
   }

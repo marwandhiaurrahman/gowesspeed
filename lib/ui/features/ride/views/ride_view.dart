@@ -106,6 +106,9 @@ class _RideViewState extends State<RideView> {
         final t = widget.viewModel.telemetry;
         final sensor = widget.viewModel.primaryConnectedSensor;
         final currentPos = t.currentPosition ?? _defaultCenter;
+        final isGpsReady = t.status == RideStatus.recording ||
+            !widget.viewModel.isHardwareMode ||
+            t.currentPosition != null;
         final musicVm = widget.musicViewModel;
 
         return Stack(
@@ -130,69 +133,22 @@ class _RideViewState extends State<RideView> {
               ),
             ),
 
-            // Top overlay controls (status + sensor button)
-            Positioned(
-              top: 12,
-              left: 14,
-              right: 14,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        _FloatingStatusPill(
-                          icon: Icons.gps_fixed_rounded,
-                          label: t.status == RideStatus.recording
-                              ? 'GPS Aktif'
-                              : (!widget.viewModel.isHardwareMode ||
-                                      t.currentPosition != null)
-                              ? 'GPS Siap'
-                              : 'Mencari GPS...',
-                          color: (t.status == RideStatus.recording ||
-                                  !widget.viewModel.isHardwareMode ||
-                                  t.currentPosition != null)
-                              ? AppTheme.successGreen
-                              : AppTheme.warningAmber,
-                        ),
-                        InkWell(
-                          onTap: widget.onOpenSensors,
-                          borderRadius: BorderRadius.circular(24),
-                          child: _FloatingStatusPill(
-                            icon: sensor != null
-                                ? Icons.bluetooth_connected_rounded
-                                : Icons.bluetooth_disabled_rounded,
-                            label: sensor != null ? 'Sensor OK' : 'No Sensor',
-                            color: sensor != null
-                                ? AppTheme.cadenceCyan
-                                : AppTheme.warningAmber,
-                          ),
-                        ),
-                      ],
+            // Top overlay: mini music player
+            if (musicVm != null && musicVm.currentTrack != null)
+              Positioned(
+                top: 12,
+                left: 14,
+                right: 14,
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 640),
+                    child: _RideMiniMusicBar(
+                      viewModel: musicVm,
+                      onOpenMusic: widget.onOpenMusic,
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  if (widget.onOpenMusic != null) ...[
-                    _FloatingCircleButton(
-                      tooltip: 'Musik Gowes',
-                      icon: Icons.music_note_rounded,
-                      iconColor: widget.musicViewModel?.isPlaying == true
-                          ? AppTheme.primaryOrange
-                          : Colors.white,
-                      onTap: widget.onOpenMusic!,
-                    ),
-                    const SizedBox(width: 8),
-                  ],
-                  _FloatingCircleButton(
-                    tooltip: 'Pengaturan Sensor',
-                    icon: Icons.settings_rounded,
-                    onTap: widget.onOpenSensors,
-                  ),
-                ],
+                ),
               ),
-            ),
 
             // Bottom area: map action buttons + floating metrics card + control bar
             Positioned(
@@ -237,14 +193,27 @@ class _RideViewState extends State<RideView> {
                             ),
                             const SizedBox(height: 10),
                             _FloatingCircleButton(
-                              tooltip: 'Fokus ke posisi',
+                              tooltip: isGpsReady
+                                  ? 'GPS Siap — Fokus ke posisi'
+                                  : 'GPS belum siap — Ketuk untuk mencari',
                               icon: _followRider
                                   ? Icons.my_location_rounded
                                   : Icons.location_searching_rounded,
-                              iconColor: _followRider
-                                  ? AppTheme.cadenceCyan
-                                  : Colors.white,
+                              iconColor: isGpsReady
+                                  ? AppTheme.successGreen
+                                  : const Color(0xFFEF4444),
                               onTap: _recenter,
+                            ),
+                            const SizedBox(height: 10),
+                            _FloatingCircleButton(
+                              tooltip: sensor != null ? 'Sensor OK' : 'No Sensor',
+                              icon: sensor != null
+                                  ? Icons.bluetooth_connected_rounded
+                                  : Icons.bluetooth_disabled_rounded,
+                              iconColor: sensor != null
+                                  ? AppTheme.cadenceCyan
+                                  : AppTheme.warningAmber,
+                              onTap: widget.onOpenSensors,
                             ),
                           ],
                         ),
@@ -252,21 +221,6 @@ class _RideViewState extends State<RideView> {
                     ),
                   ),
                   const SizedBox(height: 12),
-                  if (musicVm != null && musicVm.currentTrack != null) ...[
-                    Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 640),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
-                          child: _RideMiniMusicBar(
-                            viewModel: musicVm,
-                            onOpenMusic: widget.onOpenMusic,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                  ],
                   Center(
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 640),
@@ -293,45 +247,6 @@ class _RideViewState extends State<RideView> {
           ],
         );
       },
-    );
-  }
-}
-
-class _FloatingStatusPill extends StatelessWidget {
-  const _FloatingStatusPill({
-    required this.icon,
-    required this.label,
-    required this.color,
-  });
-
-  final IconData icon;
-  final String label;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: const Color(0xD90E1015),
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 15, color: color),
-          const SizedBox(width: 6),
-          Text(
-            label,
-            style: const TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-              color: Colors.white,
-            ),
-          ),
-        ],
-      ),
     );
   }
 }

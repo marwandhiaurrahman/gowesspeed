@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../../data/services/ride_foreground_service.dart';
 import '../../history/views/history_view.dart';
 import '../../music/view_models/music_view_model.dart';
 import '../../music/views/music_view.dart';
@@ -17,8 +18,13 @@ class MainShell extends StatefulWidget {
 }
 
 class _MainShellState extends State<MainShell> {
-  final RideViewModel _viewModel = RideViewModel();
-  final MusicViewModel _musicViewModel = MusicViewModel();
+  final RideForegroundService _foregroundService = RideForegroundService();
+  late final RideViewModel _viewModel = RideViewModel(
+    foregroundService: _foregroundService,
+  );
+  late final MusicViewModel _musicViewModel = MusicViewModel(
+    foregroundService: _foregroundService,
+  );
   int _selectedIndex = 0;
 
   @override

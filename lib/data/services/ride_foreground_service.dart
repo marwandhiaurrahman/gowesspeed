@@ -29,19 +29,29 @@ class _RideTaskHandler extends TaskHandler {
 }
 
 /// Mengelola Android Foreground Service (`flutter_foreground_task`) dan
-/// screen wakelock (`wakelock_plus`) agar pelacakan GPS & sensor BLE tetap
-/// berjalan saat layar mati atau aplikasi diminimalkan.
+/// screen wakelock (`wakelock_plus`) agar pelacakan GPS, sensor BLE, dan musik
+/// tetap berjalan serta menampilkan notifikasi standby di background.
 class RideForegroundService {
   RideForegroundService();
 
   static const int _serviceId = 1001;
   static const String _channelId = 'gowesspeed_tracking';
-  static const String _channelName = 'Pelacakan Gowes';
+  static const String _channelName = 'Pelacakan & Musik Gowes';
   static const String _channelDescription =
-      'Menampilkan status kecepatan, jarak, dan durasi selama sesi gowes aktif.';
+      'Menampilkan status aplikasi saat pelacakan gowes atau musik berjalan di background.';
 
   bool _initialized = false;
+  bool _hasLocationServiceType = false;
   DateTime? _lastNotificationUpdate;
+
+  bool _isRideActive = false;
+  bool _isRidePaused = false;
+  double _speedKmh = 0;
+  double _distanceKm = 0;
+  Duration _elapsed = Duration.zero;
+
+  bool _isMusicPlaying = false;
+  String? _musicTitle;
 
   bool get isSupported =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -77,37 +87,14 @@ class RideForegroundService {
     double distanceKm = 0,
     Duration elapsed = Duration.zero,
   }) async {
+    _isRideActive = true;
+    _isRidePaused = false;
+    _speedKmh = speedKmh;
+    _distanceKm = distanceKm;
+    _elapsed = elapsed;
+
     await _setWakelock(true);
-    if (!isSupported) return;
-
-    init();
-    final isRunning = await FlutterForegroundTask.isRunningService;
-    final text = _formatNotificationText(
-      speedKmh: speedKmh,
-      distanceKm: distanceKm,
-      elapsed: elapsed,
-      isPaused: false,
-    );
-
-    if (isRunning) {
-      await FlutterForegroundTask.updateService(
-        notificationTitle: 'GowesSpeed • Tracking Aktif',
-        notificationText: text,
-      );
-      return;
-    }
-
-    await FlutterForegroundTask.startService(
-      serviceId: _serviceId,
-      serviceTypes: const [
-        ForegroundServiceTypes.location,
-        ForegroundServiceTypes.connectedDevice,
-      ],
-      notificationTitle: 'GowesSpeed • Tracking Aktif',
-      notificationText: text,
-      callback: rideForegroundStartCallback,
-    );
-    _lastNotificationUpdate = DateTime.now();
+    await _syncService(force: true);
   }
 
   Future<void> updateNotification({
@@ -117,41 +104,146 @@ class RideForegroundService {
     bool isPaused = false,
     bool force = false,
   }) async {
+    _isRideActive = true;
+    _isRidePaused = isPaused;
+    _speedKmh = speedKmh;
+    _distanceKm = distanceKm;
+    _elapsed = elapsed;
+
+    await _syncService(force: force);
+  }
+
+  Future<void> stopTracking() async {
+    _isRideActive = false;
+    _isRidePaused = false;
+    _speedKmh = 0;
+    _distanceKm = 0;
+    _elapsed = Duration.zero;
+
+    await _setWakelock(false);
+    await _syncService(force: true);
+  }
+
+  Future<void> updateMusicState({
+    required bool isPlaying,
+    String? trackTitle,
+  }) async {
+    final normalizedTitle = trackTitle?.trim();
+    final changed =
+        _isMusicPlaying != isPlaying || _musicTitle != normalizedTitle;
+    _isMusicPlaying = isPlaying;
+    _musicTitle = (normalizedTitle == null || normalizedTitle.isEmpty)
+        ? null
+        : normalizedTitle;
+
+    if (!changed) return;
+    await _syncService(force: true);
+  }
+
+  Future<void> _syncService({bool force = false}) async {
     if (!isSupported) return;
+
+    final shouldRun = _isRideActive || _isMusicPlaying;
+    final isRunning = await FlutterForegroundTask.isRunningService;
+
+    if (!shouldRun) {
+      if (isRunning) {
+        await FlutterForegroundTask.stopService();
+      }
+      _hasLocationServiceType = false;
+      _lastNotificationUpdate = null;
+      return;
+    }
 
     final now = DateTime.now();
     if (!force &&
+        isRunning &&
         _lastNotificationUpdate != null &&
         now.difference(_lastNotificationUpdate!) < const Duration(seconds: 2)) {
       return;
     }
 
-    final isRunning = await FlutterForegroundTask.isRunningService;
-    if (!isRunning) return;
+    init();
+    final title = _buildNotificationTitle();
+    final text = _buildNotificationText();
+    final desiredTypes = _desiredServiceTypes();
+
+    if (!isRunning) {
+      await FlutterForegroundTask.startService(
+        serviceId: _serviceId,
+        serviceTypes: desiredTypes,
+        notificationTitle: title,
+        notificationText: text,
+        callback: rideForegroundStartCallback,
+      );
+      _hasLocationServiceType = _isRideActive;
+      _lastNotificationUpdate = now;
+      return;
+    }
+
+    // Jika service sebelumnya berjalan hanya untuk musik (mediaPlayback) dan
+    // sekarang tracking dimulai, restart service agar tipe location &
+    // connectedDevice terdaftar di Android 14+.
+    if (_isRideActive && !_hasLocationServiceType) {
+      await FlutterForegroundTask.stopService();
+      await FlutterForegroundTask.startService(
+        serviceId: _serviceId,
+        serviceTypes: desiredTypes,
+        notificationTitle: title,
+        notificationText: text,
+        callback: rideForegroundStartCallback,
+      );
+      _hasLocationServiceType = true;
+      _lastNotificationUpdate = now;
+      return;
+    }
 
     _lastNotificationUpdate = now;
     await FlutterForegroundTask.updateService(
-      notificationTitle: isPaused
-          ? 'GowesSpeed • Dijeda'
-          : 'GowesSpeed • Tracking Aktif',
-      notificationText: _formatNotificationText(
-        speedKmh: speedKmh,
-        distanceKm: distanceKm,
-        elapsed: elapsed,
-        isPaused: isPaused,
-      ),
+      notificationTitle: title,
+      notificationText: text,
     );
   }
 
-  Future<void> stopTracking() async {
-    await _setWakelock(false);
-    if (!isSupported) return;
-
-    final isRunning = await FlutterForegroundTask.isRunningService;
-    if (isRunning) {
-      await FlutterForegroundTask.stopService();
+  List<ForegroundServiceTypes> _desiredServiceTypes() {
+    if (_isRideActive) {
+      return [
+        ForegroundServiceTypes.location,
+        ForegroundServiceTypes.connectedDevice,
+        if (_isMusicPlaying) ForegroundServiceTypes.mediaPlayback,
+      ];
     }
-    _lastNotificationUpdate = null;
+    return const [ForegroundServiceTypes.mediaPlayback];
+  }
+
+  String _buildNotificationTitle() {
+    if (_isRideActive) {
+      if (_isRidePaused) {
+        return _isMusicPlaying
+            ? 'GowesSpeed • Dijeda • Musik Aktif'
+            : 'GowesSpeed • Dijeda';
+      }
+      return _isMusicPlaying
+          ? 'GowesSpeed • Tracking & Musik Aktif'
+          : 'GowesSpeed • Tracking Aktif';
+    }
+    return 'GowesSpeed • Musik Aktif';
+  }
+
+  String _buildNotificationText() {
+    final musicPart = _musicTitle != null ? '♪ $_musicTitle' : '♪ Musik aktif';
+
+    if (_isRideActive) {
+      final ridePart = _formatRideText(
+        speedKmh: _speedKmh,
+        distanceKm: _distanceKm,
+        elapsed: _elapsed,
+        isPaused: _isRidePaused,
+      );
+      return _isMusicPlaying ? '$ridePart • $musicPart' : ridePart;
+    }
+
+    return '$musicPart • Berjalan di background';
   }
 
   Future<void> _setWakelock(bool enabled) async {
@@ -166,7 +258,7 @@ class RideForegroundService {
     }
   }
 
-  String _formatNotificationText({
+  String _formatRideText({
     required double speedKmh,
     required double distanceKm,
     required Duration elapsed,

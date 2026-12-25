@@ -79,6 +79,20 @@ class PermissionService {
     return _mapStatuses(statuses);
   }
 
+  Future<bool> requestNotificationPermission() async {
+    if (!_isAndroid) {
+      return true;
+    }
+
+    final status = await Permission.notification.status;
+    if (status.isGranted || status.isLimited) {
+      return true;
+    }
+
+    final result = await Permission.notification.request();
+    return result.isGranted || result.isLimited;
+  }
+
   Future<bool> requestAudioStoragePermission() async {
     if (!_isAndroid) {
       return true;
